@@ -175,7 +175,9 @@ func (s *server) putOIDCSettings(w http.ResponseWriter, r *http.Request, user, t
 	}
 	b := s.oidc
 	b.mu.Lock()
-	if in.ClientSecret == "" && in.Issuer != "" {
+	// An empty secret keeps the saved one, for the same provider and client only: another
+	// provider must never be sent this one's secret.
+	if in.ClientSecret == "" && in.Issuer != "" && in.Issuer == b.cfg.Issuer && in.ClientID == b.cfg.ClientID {
 		in.ClientSecret = b.cfg.ClientSecret
 	}
 	err := writeJSON(b.path, in)

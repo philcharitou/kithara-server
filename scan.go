@@ -126,6 +126,7 @@ type libRoot struct {
 	idsDirty bool              // ids changed since ids-<name>.json was written
 	problems []Problem         // files its last good scan skipped
 	lastErr  string            // why the last scan of it failed, if it did
+	idsNew   bool              // no records of its own when set up: may adopt another's
 }
 
 // catalogueView is a catalogue as served: its JSON, built once per scan, and its ETag.
@@ -204,12 +205,76 @@ func (l *library) newRoot(sp libSpec, first bool) *libRoot {
 		_ = readJSON(filepath.Join(l.dataDir, "ids.json"), &r.ids)
 		r.idsDirty = len(r.ids) > 0
 	}
+	r.idsNew = len(r.ids) == 0
 	for rel, id := range r.ids {
 		if !validID(id) {
 			delete(r.ids, rel)
 		}
 	}
 	return r
+}
+
+// adoptIds gives a library with no id records of its own the records of an earlier
+// library that held the same books: the same folder removed and added back under another
+// name. Books that can't hold a .kithara-id (a read-only folder, a lone file) would
+// otherwise all get new ids, and lose everyone's progress, edits and transcripts. The
+// records taken are those that know at least half the books' paths; none in use by
+// another library are taken.
+func (l *library) adoptIds(r *libRoot, dirs []bookDir, loose []string) {
+	var rels []string
+	for _, d := range dirs {
+		if rel, err := filepath.Rel(r.path, d.path); err == nil {
+			rels = append(rels, filepath.ToSlash(rel))
+		}
+	}
+	for _, f := range loose {
+		if rel, err := filepath.Rel(r.path, f); err == nil {
+			rels = append(rels, filepath.ToSlash(rel))
+		}
+	}
+	if len(rels) == 0 {
+		return
+	}
+	inUse := map[string]bool{r.idsPath: true}
+	l.mu.RLock()
+	for _, o := range l.roots {
+		inUse[o.idsPath] = true
+	}
+	l.mu.RUnlock()
+	candidates, _ := filepath.Glob(filepath.Join(l.dataDir, "ids-*.json"))
+	candidates = append(candidates, filepath.Join(l.dataDir, "ids.json"))
+	best, bestHits := "", 0
+	var bestIDs map[string]string
+	for _, c := range candidates {
+		if inUse[c] {
+			continue
+		}
+		ids := map[string]string{}
+		if readJSON(c, &ids) != nil {
+			continue
+		}
+		hits := 0
+		for _, rel := range rels {
+			if validID(ids[rel]) {
+				hits++
+			}
+		}
+		if hits > bestHits {
+			best, bestHits, bestIDs = c, hits, ids
+		}
+	}
+	if bestHits == 0 || bestHits*2 < len(rels) {
+		return
+	}
+	l.mu.Lock()
+	for rel, id := range bestIDs {
+		if validID(id) {
+			r.ids[rel] = id
+		}
+	}
+	r.idsDirty = true
+	l.mu.Unlock()
+	log.Printf("library %q: took the book ids of %s (%d of %d books known)", r.name, filepath.Base(best), bestHits, len(rels))
 }
 
 func fileExists(path string) bool {
@@ -583,6 +648,10 @@ func (l *library) scanRoot(r *libRoot) ([]Book, error) {
 	dirs, loose, unread, err := findBooks(r.path)
 	if err != nil {
 		return nil, err
+	}
+	if r.idsNew {
+		r.idsNew = false
+		l.adoptIds(r, dirs, loose)
 	}
 	r.problems = nil
 	var paths []string
@@ -974,6 +1043,10 @@ func (l *library) buildBook(r *libRoot, dir string, files []string, fallbackTitl
 		}
 	}
 
+	if len(b.Chapters) > maxChapters { // across all its files
+		b.Chapters = b.Chapters[:maxChapters]
+	}
+
 	// Metadata files in the book's folder have the last word, chapters included (the
 	// chapter list audiobookshelf's editor saves into metadata.json).
 	if !loose {
@@ -1299,10 +1372,12 @@ var errProbeTooBig = errors.New("ffprobe said too much about this file (over 16 
 type capped struct {
 	w    io.Writer
 	left int
+	over bool
 }
 
 func (c *capped) Write(p []byte) (int, error) {
 	if len(p) > c.left {
+		c.over = true
 		return 0, errProbeTooBig
 	}
 	c.left -= len(p)
@@ -1317,13 +1392,14 @@ func ffprobe(path string) (probeResult, error) {
 	cmd := exec.CommandContext(ctx, "ffprobe", "-v", "quiet", "-protocol_whitelist", "file", "-print_format", "json", "-show_format", "-show_chapters", path)
 	// What it prints is read up to a limit: a crafted file with millions of chapters
 	// would otherwise fill memory.
-	cmd.Stdout = &capped{w: &out, left: maxProbeOutput}
+	limit := &capped{w: &out, left: maxProbeOutput}
+	cmd.Stdout = limit
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return probeResult{}, errProbeTimeout
 		}
-		if errors.Is(err, errProbeTooBig) {
-			return probeResult{}, err
+		if limit.over { // ffprobe usually dies of the closed pipe first
+			return probeResult{}, errProbeTooBig
 		}
 		return probeResult{}, fmt.Errorf("ffprobe: %w", err)
 	}

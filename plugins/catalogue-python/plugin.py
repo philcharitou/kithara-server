@@ -17,7 +17,6 @@ import hmac
 import json
 import os
 import re
-import shutil
 import threading
 import urllib.parse
 import urllib.request
@@ -52,23 +51,34 @@ def result(book):
     return {k: book[k] for k in ("id", "title", "author", "narrator", "cover") if book.get(k)}
 
 
-def fetch(dl_id, folder, book):
-    """Downloads a book's files one after another, as name.part, renamed when whole."""
-    status = downloads[dl_id]
+def file_name(url, i):
+    """A file's name in the download's folder: its address's last parts, so cd1/01.mp3
+    and cd2/01.mp3 don't land on each other, and nothing that leads out of the folder."""
+    parts = [p for p in urllib.parse.unquote(urllib.parse.urlparse(url).path).split("/") if p not in ("", ".", "..")]
+    name = " - ".join(parts[-2:]) if len(parts) > 1 else (parts[0] if parts else "")
+    name = name.replace("\\", " ").lstrip(".")
+    return name or "part%d" % (i + 1)
+
+
+def fetch(status, folder, book):
+    """Downloads a book's files one after another, as name.part, renamed when whole.
+    It stops between blocks once the download is forgotten (status["stop"])."""
     try:
         status["state"] = "DOWNLOADING"
         files = book["files"]
         for i, url in enumerate(files):
-            name = os.path.basename(urllib.parse.unquote(urllib.parse.urlparse(url).path))
-            if name in ("", ".", "..") or name.startswith("."):
-                name = "part%d%s" % (i + 1, os.path.splitext(name)[1])
-            dest = os.path.join(folder, name)
+            dest = os.path.join(folder, file_name(url, i))
             req = urllib.request.Request(url, headers={"User-Agent": "kithara-plugin-catalogue"})
             with urllib.request.urlopen(req, timeout=30) as src, open(dest + ".part", "wb") as out:
-                shutil.copyfileobj(src, out)
-            os.replace(dest + ".part", dest)
-            if dl_id not in downloads:  # forgotten meanwhile
+                while not status.get("stop"):
+                    block = src.read(1 << 16)
+                    if not block:
+                        break
+                    out.write(block)
+            if status.get("stop"):  # forgotten: the folder is the server's to remove
+                os.remove(dest + ".part")
                 return
+            os.replace(dest + ".part", dest)
             status["progress"] = (i + 1) / len(files)
         status["state"] = "FINISHED"
     except Exception as e:  # noqa: BLE001 - any failure is the download's
@@ -102,6 +112,8 @@ class Plugin(BaseHTTPRequestHandler):
         if self.path.startswith("/kithara/downloads/"):
             with lock:
                 status = downloads.get(self.path.rsplit("/", 1)[1])
+            if status:
+                status = {k: v for k, v in status.items() if k != "stop"}
             return self.reply(200, status or {"state": "FAILED", "error": "unknown download (the plugin may have restarted)"})
         self.reply(404, {"error": "not found"})
 
@@ -116,20 +128,23 @@ class Plugin(BaseHTTPRequestHandler):
             page = max(int(req.get("page", 0)), 0)
             chunk = hits[page * PER_PAGE:(page + 1) * PER_PAGE]
             return self.reply(200, {"results": [result(b) for b in chunk], "total": len(hits), "hasMore": (page + 1) * PER_PAGE < len(hits)})
-        book = next((b for b in books if b["id"] == req.get("id")), None)
+        book = next((b for b in books if b.get("id") == req.get("id") and b.get("files")), None)
         if self.path == "/kithara/preview":
             if not book:
                 return self.reply(404, {"error": "no such book"})
             return self.reply(200, dict(result(book), description=book.get("description", ""), files=len(book["files"])))
         if self.path == "/kithara/download":
-            folder = req.get("folder", "")
+            folder, dl_id = req.get("folder", ""), req.get("downloadId", "")
+            if not FOLDER.match(dl_id):
+                return self.reply(400, {"error": "a downloadId is needed"})
             if not book:
                 return self.reply(200, {"ok": False, "error": "no such book"})
             if not FOLDER.match(folder) or not os.path.isdir(os.path.join(INCOMING, folder)):
                 return self.reply(200, {"ok": False, "error": "the download's folder isn't in " + INCOMING})
+            status = {"state": "QUEUED", "progress": 0}
             with lock:
-                downloads[req["downloadId"]] = {"state": "QUEUED", "progress": 0}
-            threading.Thread(target=fetch, args=(req["downloadId"], os.path.join(INCOMING, folder), book), daemon=True).start()
+                downloads[dl_id] = status
+            threading.Thread(target=fetch, args=(status, os.path.join(INCOMING, folder), book), daemon=True).start()
             return self.reply(200, {"ok": True})
         self.reply(404, {"error": "not found"})
 
@@ -138,7 +153,9 @@ class Plugin(BaseHTTPRequestHandler):
             return
         if self.path.startswith("/kithara/downloads/"):
             with lock:
-                downloads.pop(self.path.rsplit("/", 1)[1], None)
+                status = downloads.pop(self.path.rsplit("/", 1)[1], None)
+            if status:
+                status["stop"] = True  # the thread stops at its next block
             return self.reply(204)
         self.reply(404, {"error": "not found"})
 

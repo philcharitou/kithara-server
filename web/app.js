@@ -1032,7 +1032,7 @@ function bookDetail(b) {
   const playing = player.book?.id === b.id;
   const resumeAt = p && !p.finished && p.positionMs > 0;
   const live = playing && !player.done; // loaded in the player and not run out
-  const play = el("button", { class: "btn", type: "button", onclick: () => live ? (player.audio.paused ? player.audio.play() : player.audio.pause()) : playBook(b.id, p?.finished ? 0 : undefined) },
+  const play = el("button", { class: "btn", type: "button", onclick: () => live ? (player.audio.paused ? resume() : player.audio.pause()) : playBook(b.id, p?.finished ? 0 : undefined) },
     icon(live && !player.audio.paused ? "pause" : "play"), live ? (player.audio.paused ? "Resume" : "Pause") : resumeAt ? `Resume at ${fmtClock(p.positionMs)}` : p?.finished ? "Play again" : "Play");
   const download = el("button", { class: "btn secondary", type: "button", onclick: async () => {
     download.disabled = true;
@@ -1577,7 +1577,9 @@ async function playBook(id, atMs, { keepSheet = false } = {}) {
     const p = progressOf(b);
     const from = atMs ?? (p && !p.finished ? p.positionMs : 0);
     setSpeed(Number(state.prefs.speed || 1));
-    seekTo(from, true, { restore: atMs === undefined });
+    // Not yet a move: only playing makes one (timeupdate). A file that won't play then
+    // saves nothing, rather than its start (or "not finished") over the real place.
+    seekTo(from, true, { restore: true });
     mediaSession();
     if (!keepSheet && dialog.open) dialog.close();
   } catch (e) { toast(e.message); }
@@ -1592,8 +1594,8 @@ async function saveProgress({ finished = false, keepalive = false } = {}) {
   // nothing to say, and saying it "now" would beat newer listening elsewhere.
   if (!player.movedAt || player.movedAt === player.savedMovedAt) return;
   const pos = finished ? b.durationMs : playerPosition();
-  const body = { positionMs: pos, updatedAt: player.movedAt, finished };
-  player.savedMovedAt = player.movedAt;
+  const sending = player.movedAt;
+  const body = { positionMs: pos, updatedAt: sending, finished };
   const speed = player.speed || 1;
   if (speed !== 1) body.speed = speed;
   player.saveAt = Date.now();
@@ -1603,12 +1605,36 @@ async function saveProgress({ finished = false, keepalive = false } = {}) {
       headers: { Authorization: "Bearer " + state.token, "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
-    if (res.ok || res.status === 409) state.progress.set(b.id, await res.json());
-  } catch { /* the next save catches up */ }
+    // Only a save the server answered counts as sent: after a failure (the server
+    // restarting, no network) the next pause, hide or close sends it again.
+    if (res.ok || res.status === 409) {
+      if (player.book === b) player.savedMovedAt = Math.max(player.savedMovedAt, sending);
+      state.progress.set(b.id, await res.json());
+    }
+  } catch { /* sent again on the next pause, hide or close */ }
 }
 
 function currentChapterAt(b, ms) {
   return b.chapters.findIndex((c) => ms >= c.startMs && ms < c.endMs);
+}
+
+// resume carries on after a pause. Another device may have listened on meanwhile: when
+// the server's record of this book is newer than anything this tab did, playing starts
+// from there rather than from where this tab stopped (and wouldn't, once saved, put the
+// other device back).
+async function resume() {
+  const b = player.book;
+  if (!b) return;
+  try {
+    const fresh = (await api("/api/progress")).progress.find((p) => p.bookId === b.id);
+    if (fresh && player.book === b && player.audio.paused && !fresh.finished &&
+        fresh.updatedAt > Math.max(player.movedAt, player.savedMovedAt)) {
+      state.progress.set(b.id, fresh);
+      seekTo(fresh.positionMs, false, { restore: true });
+      toast("Carrying on from where another device got to");
+    }
+  } catch { /* play from here */ }
+  if (player.book === b) player.audio.play().catch(() => {});
 }
 
 // stopPlayer stops and unloads the book; it answers once the place is saved.
@@ -1702,7 +1728,7 @@ function mediaSession() {
   const art = coverCache.get(b.coverUrl + "?v=" + b.updatedAt);
   navigator.mediaSession.metadata = new MediaMetadata({ title: b.title, artist: b.author || "", album: b.series || "", artwork: art ? [{ src: art }] : [] });
   const h = {
-    play: () => player.audio.play(), pause: () => player.audio.pause(),
+    play: () => resume(), pause: () => player.audio.pause(),
     seekbackward: () => skip(-30), seekforward: () => skip(30),
     previoustrack: () => chapterJump(-1), nexttrack: () => chapterJump(1),
     seekto: (d) => seekTo(d.seekTime * 1000),
@@ -1744,7 +1770,7 @@ function drawPlayer() {
     el("div", { class: "p-controls" },
       iconBtn("prev", "Previous chapter", () => chapterJump(-1)),
       iconBtn("replay", "Back 30 seconds", () => skip(-30)),
-      el("button", { class: "p-play", type: "button", onclick: () => player.audio.paused ? player.audio.play() : player.audio.pause() }),
+      el("button", { class: "p-play", type: "button", onclick: () => player.audio.paused ? resume() : player.audio.pause() }),
       iconBtn("forward", "Forward 30 seconds", () => skip(30)),
       iconBtn("next", "Next chapter", () => chapterJump(1))),
     el("div", { class: "p-track" }, scrub, times),
@@ -2648,7 +2674,7 @@ async function openTranscript(b, loaded) {
   const playing = () => player.book?.id === b.id;
   const playBtn = iconBtn(playing() && !player.audio.paused ? "pause" : "play", "Play or pause", () => {
     if (!playing()) return playBook(b.id, undefined, { keepSheet: true });
-    player.audio.paused ? player.audio.play() : player.audio.pause();
+    player.audio.paused ? resume() : player.audio.pause();
   });
   openSheet("Transcript · " + b.title, [
     el("div", { class: "toolbar tx-bar" },

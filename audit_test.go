@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -248,6 +250,55 @@ func TestEnvBool(t *testing.T) {
 		t.Setenv("KITHARA_TEST_BOOL", v)
 		if got := envBool("KITHARA_TEST_BOOL"); got != want {
 			t.Errorf("%q: %v", v, got)
+		}
+	}
+}
+
+// A webhook that is down holds up only itself; Discord messages ping nobody.
+func TestHooksDontHoldEachOtherUp(t *testing.T) {
+	got := make(chan map[string]any, 4)
+	good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var m map[string]any
+		json.NewDecoder(r.Body).Decode(&m)
+		got <- m
+	}))
+	defer good.Close()
+	dead := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(500) }))
+	defer dead.Close()
+	h := newHooks(t.TempDir())
+	h.list = []Hook{{ID: "dead", URL: dead.URL, Format: "json"}, {ID: "discord", URL: good.URL, Format: "discord"}}
+	srv := &server{hooks: h, settings: &settingsBox{}}
+	srv.notify(eventBookAdded, "@everyone Dune is here", nil)
+	select {
+	case m := <-got:
+		am, _ := m["allowed_mentions"].(map[string]any)
+		if parse, ok := am["parse"].([]any); !ok || len(parse) != 0 {
+			t.Fatalf("mentions allowed: %v", m)
+		}
+	case <-time.After(3 * time.Second): // the dead hook's retries take 10 s
+		t.Fatal("the working hook waited behind the dead one")
+	}
+}
+
+// A library removed and added back under another name keeps its books' ids, even
+// where they can't hold a .kithara-id.
+func TestReaddedLibraryKeepsIds(t *testing.T) {
+	data, books := t.TempDir(), testLibrary(t)
+	lib := newLibraries([]libSpec{{Name: "Old name", Path: books}}, data)
+	lib.rescan()
+	before := map[string]string{}
+	for _, b := range lib.snapshot().Books {
+		before[b.Title] = b.ID
+	}
+	// The lone file at the top has only its path record.
+	if before["Loose Book"] == "" {
+		t.Fatalf("no loose book: %v", before)
+	}
+	again := newLibraries([]libSpec{{Name: "New name", Path: books}}, data)
+	again.rescan()
+	for _, b := range again.snapshot().Books {
+		if before[b.Title] != b.ID {
+			t.Errorf("%s: id %s, was %s", b.Title, b.ID, before[b.Title])
 		}
 	}
 }

@@ -54,7 +54,7 @@ set_env() {
   K="$key" V="'$value'" awk 'BEGIN { k = ENVIRON["K"]; v = ENVIRON["V"] }
     index($0, k "=") == 1 { print k "=" v; done = 1; next } { print }
     END { if (!done) print k "=" v }' "$file" > "$file.tmp"
-  cat "$file.tmp" > "$file" && rm -f "$file.tmp" # into the same file: its permissions stay
+  chmod --reference="$file" "$file.tmp" && mv "$file.tmp" "$file" # whole, and as private as before
 }
 
 # env_value FILE KEY reads a value back, without the quotes set_env adds.
@@ -86,6 +86,11 @@ if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; t
 fi
 
 # Which kind of set-up: as asked, else as it was set up before, else on the internet.
+WAS=""
+if [ -f "$DIR/.env" ] && grep -q '^COMPOSE_PROFILES=' "$DIR/.env"; then
+  WAS=public
+  [ -n "$(env_value "$DIR/.env" COMPOSE_PROFILES)" ] || WAS=home
+fi
 if [ -z "$MODE" ]; then
   MODE=public
   if [ -f "$DIR/.env" ] && grep -q '^COMPOSE_PROFILES=' "$DIR/.env" && [ -z "$(env_value "$DIR/.env" COMPOSE_PROFILES)" ]; then
@@ -120,23 +125,23 @@ fi
 # ---------------------------------------------------------------- files
 say "Setting up $DIR"
 mkdir -p "$DIR/books/Audiobooks"
-# A file already there may have been changed by hand (a plugin added to the compose file,
-# say): it is kept, and a newer one is put beside it as .new to compare.
+# A file the script put there and nobody changed since (it keeps a copy, .<name>.shipped)
+# is brought up to date; one changed by hand (a plugin added to the compose file, say) is
+# kept, and the newer one put beside it as .new to compare.
 for f in docker-compose.yml Caddyfile .env.example; do
-  fresh="$DIR/$f.new"
+  fresh="$DIR/$f.new" shipped="$DIR/.$f.shipped"
   if [ -f "$HERE/$f" ] && [ "$HERE" != "$DIR" ]; then
     cp "$HERE/$f" "$fresh"
-  elif [ ! -f "$DIR/$f" ]; then
-    curl -fsSL "https://raw.githubusercontent.com/philcharitou/kithara-server/${REF}/deploy/$f" -o "$fresh"
   else
-    continue
+    curl -fsSL "https://raw.githubusercontent.com/philcharitou/kithara-server/${REF}/deploy/$f" -o "$fresh" ||
+      { rm -f "$fresh"; [ -f "$DIR/$f" ] || die "Could not download $f."; continue; }
   fi
-  if [ ! -f "$DIR/$f" ] || [ "$f" = .env.example ]; then
-    mv "$fresh" "$DIR/$f"
+  if [ ! -f "$DIR/$f" ] || [ "$f" = .env.example ] || { [ -f "$shipped" ] && cmp -s "$shipped" "$DIR/$f"; }; then
+    cp "$fresh" "$shipped" && mv "$fresh" "$DIR/$f"
   elif cmp -s "$fresh" "$DIR/$f"; then
-    rm -f "$fresh"
+    cp "$fresh" "$shipped" && rm -f "$fresh"
   else
-    echo "Keeping your $DIR/$f; this version's is beside it as $f.new, to compare."
+    echo "Keeping your $DIR/$f, changed by hand; this version's is beside it as $f.new, to compare."
   fi
 done
 # The server runs as user 1000 in the container and writes ids, uploads and merges into
@@ -196,7 +201,7 @@ fi
 cd "$DIR"
 # The volume is named after Compose's project, which it makes from the folder's name
 # (lower-cased, odd characters dropped): asked of Compose, not guessed.
-PROJECT="$(docker compose config 2>/dev/null | sed -n 's/^name: //p' | head -1)"
+PROJECT="$(docker compose config 2>/dev/null | sed -n 's/^name: //p' | head -1 || true)"
 [ -n "$PROJECT" ] || PROJECT="$(basename "$DIR" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
 VOLUME="${PROJECT}_kithara-data"
 
@@ -220,7 +225,7 @@ docker compose up -d --remove-orphans
 # Moved home from the internet: Caddy is no longer wanted. Moved onto the internet from
 # home: Tailscale no longer serves it.
 [ "$MODE" = public ] || docker compose --profile public rm -sf caddy >/dev/null 2>&1 || true
-if [ "$MODE" = public ] && command -v tailscale >/dev/null; then
+if [ "$MODE" = public ] && [ "$WAS" = home ] && command -v tailscale >/dev/null; then
   tailscale serve --https=443 off >/dev/null 2>&1 || true
 fi
 
@@ -241,13 +246,18 @@ if ! docker compose exec -T kithara test -f /data/users.json 2>/dev/null; then
     read -rp "User name: " ADMIN
     # Typed unseen, and handed over on stdin: never on screen, in scrollback or in the
     # list of running processes.
+    PW=""
     while :; do
-      read -rsp "Password (8 characters or more): " PW; echo
+      IFS= read -rsp "Password (8 characters or more): " PW || { PW=""; echo; break; } # Ctrl-D: later
+      echo
       [ "${#PW}" -ge 8 ] && break
       echo "That is under 8 characters; try again."
     done
-    printf '%s\n' "$PW" | docker compose exec -T kithara kithara-server user add "$ADMIN" ||
-      echo "That didn't work; make it with:  cd $DIR && docker compose exec kithara kithara-server user add NAME"
+    if [ -n "$PW" ] && printf '%s\n' "$PW" | docker compose exec -T kithara kithara-server user add "$ADMIN"; then
+      :
+    else
+      echo "No account made; make it with:  cd $DIR && docker compose exec kithara kithara-server user add NAME"
+    fi
     unset PW
   else
     echo "Make the first account with:  cd $DIR && docker compose exec kithara kithara-server user add NAME"

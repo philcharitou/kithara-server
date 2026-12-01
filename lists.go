@@ -109,13 +109,14 @@ func (s *server) apply(l *BookList, in listInput, a Account) error {
 			seen[id] = true
 			ids = append(ids, id)
 		}
-		// Books in the list this account can't see now (a library taken away for a while,
-		// a book away during a rescan) weren't in what it was shown, so they aren't
-		// missing from what it sends back: they stay, at the end.
-		for _, id := range l.BookIDs {
-			if !seen[id] && s.lib.bookFor(a, id) == nil {
+		// Books in the list this account can't see now (a library taken away for a while)
+		// weren't in what it was shown, so they aren't missing from what it sends back:
+		// they stay, where they were. Books no longer in any library go.
+		for i, id := range l.BookIDs {
+			if !seen[id] && s.lib.book(id) != nil && s.lib.bookFor(a, id) == nil {
 				seen[id] = true
-				ids = append(ids, id)
+				at := min(i, len(ids))
+				ids = slices.Insert(ids, at, id)
 			}
 		}
 		l.BookIDs = ids
