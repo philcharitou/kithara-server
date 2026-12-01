@@ -340,6 +340,7 @@ func (s *server) deleteMetadata(w http.ResponseWriter, r *http.Request, user, to
 // afterMetadataChange reads the book again, so the catalogue (and every device's next
 // sync) has the change, and answers with the book as it now is.
 func (s *server) afterMetadataChange(w http.ResponseWriter, id string) {
+	markChanged(s.lib.dataDir, id)
 	if err := s.lib.rebuildBook(id); err != nil {
 		log.Printf("rebuild %s: %v", id, err)
 	}

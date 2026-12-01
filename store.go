@@ -165,6 +165,11 @@ func (s *store) allProgress(user string) ([]Progress, error) {
 	return out, nil
 }
 
+// maxClockAhead is how far in the future a device's clock may say it is. Beyond it the
+// device's time is not believed: a phone set a day ahead would otherwise win every
+// last-write-wins comparison for a day, and no other device could move its position.
+const maxClockAhead = 5 * 60 * 1000
+
 // putProgress applies last-write-wins on updatedAt. It returns the record now stored
 // and whether the incoming one was accepted (false means the caller should answer 409).
 // An accepted record also adds to the user's listening sessions; token says which
@@ -176,8 +181,13 @@ func (s *store) putProgress(user, token string, in Progress) (Progress, bool, er
 	if err := readJSON(s.progressPath(user), &m); err != nil {
 		return Progress{}, false, err
 	}
+	now := time.Now().UnixMilli()
+	if in.UpdatedAt > now+maxClockAhead {
+		in.UpdatedAt = now // a clock running ahead: the record is as of now
+	}
 	cur, had := m[in.BookID]
-	if had && in.UpdatedAt < cur.UpdatedAt {
+	// A record stored from such a clock before this check existed doesn't block newer ones.
+	if had && in.UpdatedAt < cur.UpdatedAt && cur.UpdatedAt <= now+maxClockAhead {
 		return cur, false, nil
 	}
 	if in.PositionMs < 0 {

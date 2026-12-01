@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -421,6 +423,37 @@ func lockOverride(id string) func() {
 func clearOverride(dataDir, id string) {
 	_ = os.Remove(overridePath(dataDir, id))
 	removeOverrideCovers(dataDir, id)
+	markChanged(dataDir, id)
+}
+
+func changedPath(dataDir, id string) string {
+	return filepath.Join(dataDir, "metadata", id+".changed")
+}
+
+// markChanged notes when a book's kept details or cover last changed. Taking an edit
+// away removes the file whose date said when the book changed, and the book's updatedAt
+// would go back in time: apps that refresh a book (and its cover) when it moves forward
+// would keep showing the edit. This file's date keeps it moving forward.
+func markChanged(dataDir, id string) {
+	p := changedPath(dataDir, id)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		log.Printf("marking %s changed: %v", id, err)
+		return
+	}
+	now := time.Now()
+	if err := os.Chtimes(p, now, now); errors.Is(err, fs.ErrNotExist) {
+		if err := os.WriteFile(p, nil, 0o644); err != nil {
+			log.Printf("marking %s changed: %v", id, err)
+		}
+	}
+}
+
+// changedAt is when markChanged last noted a change (0: never).
+func changedAt(dataDir, id string) int64 {
+	if info, err := os.Stat(changedPath(dataDir, id)); err == nil {
+		return info.ModTime().UnixMilli()
+	}
+	return 0
 }
 
 // removeOverrideCovers forgets every cover kept for a book.

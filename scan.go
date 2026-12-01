@@ -924,6 +924,15 @@ func (l *library) buildBook(r *libRoot, dir string, files []string, fallbackTitl
 
 	tidy(&b)
 
+	// A file taken out of the folder (a cover, a metadata.json) changes the folder's
+	// date, and an edit taken back leaves its mark: either way the book moves forward.
+	if !loose {
+		if info, err := os.Stat(dir); err == nil {
+			b.UpdatedAt = max(b.UpdatedAt, info.ModTime().UnixMilli())
+		}
+	}
+	b.UpdatedAt = max(b.UpdatedAt, changedAt(l.dataDir, id))
+
 	// What an admin set or matched, kept in the data folder, has the very last word.
 	if om, modified := overrideMeta(l.dataDir, id); modified > 0 {
 		b.apply(om)
