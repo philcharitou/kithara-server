@@ -109,6 +109,15 @@ func (s *server) apply(l *BookList, in listInput, a Account) error {
 			seen[id] = true
 			ids = append(ids, id)
 		}
+		// Books in the list this account can't see now (a library taken away for a while,
+		// a book away during a rescan) weren't in what it was shown, so they aren't
+		// missing from what it sends back: they stay, at the end.
+		for _, id := range l.BookIDs {
+			if !seen[id] && s.lib.bookFor(a, id) == nil {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
 		l.BookIDs = ids
 	}
 	if l.Name == "" || len([]rune(l.Name)) > 100 || len(l.BookIDs) > maxListBooks {

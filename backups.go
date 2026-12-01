@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -260,10 +261,14 @@ func (s *server) putBackupSettings(w http.ResponseWriter, r *http.Request, user,
 			return
 		}
 		in.Dir = filepath.Clean(in.Dir)
-		// Inside the data folder, each backup would hold all the ones before it.
+		// In a part of the data folder that backups take in, each would hold the ones before.
 		if data, err := filepath.Abs(s.store.dir); err == nil && within(in.Dir, data) {
-			writeError(w, http.StatusBadRequest, "not inside the data folder: each backup would take in the ones before it (leave the folder empty for the data folder's own backups folder)")
-			return
+			rel, _ := filepath.Rel(data, in.Dir)
+			first := strings.Split(filepath.ToSlash(rel), "/")[0]
+			if slices.Contains([]string{"users", "metadata", "transcripts", "covers"}, first) || strings.HasPrefix(first, "ids-") {
+				writeError(w, http.StatusBadRequest, "not in the data folder's "+first+": backups take that in, so each would hold the ones before it")
+				return
+			}
 		}
 		for _, li := range s.lib.libraries(s.acct(user)) {
 			if within(in.Dir, li.Path) {

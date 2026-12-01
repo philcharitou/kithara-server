@@ -175,23 +175,28 @@ func (s *server) coverCacheDir() string { return filepath.Join(s.store.dir, "cac
 // able to make the server knock on a router or a cloud's metadata address. The check is on
 // the address actually dialled, so redirects and names that resolve inward are caught.
 func coverClient(ctx context.Context, pluginURL string) *http.Client {
-	allowed := map[string]bool{}
+	allowed := map[string]bool{} // "ip|port" of the plugin itself
 	if u, err := url.Parse(pluginURL); err == nil {
+		port := u.Port()
+		if port == "" {
+			port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+		}
 		if ips, err := net.DefaultResolver.LookupIPAddr(ctx, u.Hostname()); err == nil {
 			for _, ip := range ips {
-				allowed[ip.IP.String()] = true
+				allowed[ip.IP.String()+"|"+port] = true
 			}
 		}
 	}
 	dialer := &net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
-		host, _, _ := net.SplitHostPort(address)
-		if ip := net.ParseIP(host); ip != nil && inward(ip) && !allowed[ip.String()] {
+		host, port, _ := net.SplitHostPort(address)
+		if ip := net.ParseIP(host); ip != nil && inward(ip) && !allowed[ip.String()+"|"+port] {
 			return errors.New("it points at this machine or the local network")
 		}
 		return nil
 	}}
 	return &http.Client{Timeout: 15 * time.Second,
-		Transport: &http.Transport{DialContext: dialer.DialContext, Proxy: nil, TLSHandshakeTimeout: 10 * time.Second},
+		// One fetch, one connection, closed after: a client is made for each fetch.
+		Transport: &http.Transport{DialContext: dialer.DialContext, Proxy: nil, TLSHandshakeTimeout: 10 * time.Second, DisableKeepAlives: true},
 		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
 			if len(via) >= 3 {
 				return errors.New("too many redirects")

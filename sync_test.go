@@ -2,8 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 )
@@ -87,23 +85,5 @@ func TestUndoingAnEditMovesForward(t *testing.T) {
 	forward("the edits taken away", got)
 	if got.Title == "Salt & Starlight" {
 		t.Fatal("the title edit is still there")
-	}
-}
-
-// A file taken out of a book's folder (its cover, its metadata.json) moves the book forward.
-func TestRemovedFolderFileMovesForward(t *testing.T) {
-	ts, srv, _, _ := twoLibraryServer(t)
-	admin := loginAs(t, ts, "phil", "correct horse", "laptop")
-	b := bookNamed(t, catalogueOf(t, ts, admin, "").Books, "Salt and Starlight")
-	dir := srv.lib.book(b.ID).dir
-	cover := filepath.Join(dir, "cover.jpg")
-	os.WriteFile(cover, []byte("\xff\xd8\xff\xe0 not much of a picture"), 0o644)
-	srv.lib.rescan()
-	before := srv.lib.book(b.ID).UpdatedAt
-	time.Sleep(20 * time.Millisecond)
-	os.Remove(cover)
-	srv.lib.rescan()
-	if after := srv.lib.book(b.ID).UpdatedAt; after <= before {
-		t.Fatalf("updatedAt went from %d to %d when the cover was taken out", before, after)
 	}
 }

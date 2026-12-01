@@ -389,7 +389,7 @@ func (s *server) mergeBook(b *Book, deleteOriginals bool, progress func(float64)
 	if name == "" {
 		name = "Book"
 	}
-	final, err := s.swapInMerged(b, out, clip(name, 120))
+	final, moved, err := s.swapInMerged(b, out, clip(name, 120))
 	if err != nil {
 		return "", err
 	}
@@ -399,9 +399,8 @@ func (s *server) mergeBook(b *Book, deleteOriginals bool, progress func(float64)
 	}
 	// Deleted only now the merged file is in their place; one that won't go stays put.
 	kept := 0
-	for _, f := range b.Files {
-		rel, _ := filepath.Rel(b.dir, f.path)
-		if err := os.Remove(filepath.Join(b.dir, ".originals", rel)); err != nil {
+	for _, m := range moved { // where this merge put them: an earlier merge's originals stay
+		if err := os.Remove(m[1]); err != nil {
 			kept++
 		}
 	}
@@ -414,8 +413,9 @@ func (s *server) mergeBook(b *Book, deleteOriginals bool, progress func(float64)
 // swapInMerged moves a book's parts into .originals and its merged file (out) in their
 // place, as name.m4b, all while no scan runs: a scan between the two would see a book
 // with no audio. If a part won't move (a file held open on Windows, say), the ones
-// moved go back and the merged file goes, leaving the book as it was.
-func (s *server) swapInMerged(b *Book, out, name string) (string, error) {
+// moved go back and the merged file goes, leaving the book as it was. It answers the
+// merged file's path and where each part went.
+func (s *server) swapInMerged(b *Book, out, name string) (string, [][2]string, error) {
 	s.lib.scanMu.Lock()
 	defer s.lib.scanMu.Unlock()
 	var moved [][2]string
@@ -439,7 +439,7 @@ func (s *server) swapInMerged(b *Book, out, name string) (string, error) {
 		}
 		if err != nil {
 			undo()
-			return "", fmt.Errorf("moving %s aside: %w; the book is as it was", f.Name, err)
+			return "", nil, fmt.Errorf("moving %s aside: %w; the book is as it was", f.Name, err)
 		}
 		moved = append(moved, [2]string{f.path, dest})
 	}
@@ -452,9 +452,9 @@ func (s *server) swapInMerged(b *Book, out, name string) (string, error) {
 	}
 	if err := os.Rename(out, final); err != nil {
 		undo()
-		return "", fmt.Errorf("putting the merged file in place: %w; the book is as it was", err)
+		return "", nil, fmt.Errorf("putting the merged file in place: %w; the book is as it was", err)
 	}
-	return final, nil
+	return final, moved, nil
 }
 
 // removeStaleTemp removes the work folders of transcription and file jobs that a server

@@ -43,6 +43,22 @@ while [ $# -gt 0 ]; do
 done
 
 say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+
+# set_env FILE KEY VALUE sets KEY in a .env file, adding it if missing. The value is taken
+# as plain text (awk reads it from the environment, not from a sed pattern, so & | \ and
+# the like stay as they are) and written in single quotes, which Compose takes as written:
+# no # comment, no $ variables. A single quote can't be written that way, so it goes.
+set_env() {
+  local file="$1" key="$2" value="${3//\'/}"
+  value="${value//$'\n'/ }"
+  K="$key" V="'$value'" awk 'BEGIN { k = ENVIRON["K"]; v = ENVIRON["V"] }
+    index($0, k "=") == 1 { print k "=" v; done = 1; next } { print }
+    END { if (!done) print k "=" v }' "$file" > "$file.tmp"
+  cat "$file.tmp" > "$file" && rm -f "$file.tmp" # into the same file: its permissions stay
+}
+
+# env_value FILE KEY reads a value back, without the quotes set_env adds.
+env_value() { sed -n "s/^$2=//p" "$1" | head -1 | sed "s/^'\(.*\)'\$/\1/"; }
 die() { printf '\n\033[31m%s\033[0m\n' "$*" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || die "Run this as root (sudo bash deploy.sh ...)."
@@ -72,7 +88,7 @@ fi
 # Which kind of set-up: as asked, else as it was set up before, else on the internet.
 if [ -z "$MODE" ]; then
   MODE=public
-  if [ -f "$DIR/.env" ] && grep -q '^COMPOSE_PROFILES=$' "$DIR/.env"; then
+  if [ -f "$DIR/.env" ] && grep -q '^COMPOSE_PROFILES=' "$DIR/.env" && [ -z "$(env_value "$DIR/.env" COMPOSE_PROFILES)" ]; then
     MODE=home
   fi
 fi
@@ -104,11 +120,23 @@ fi
 # ---------------------------------------------------------------- files
 say "Setting up $DIR"
 mkdir -p "$DIR/books/Audiobooks"
+# A file already there may have been changed by hand (a plugin added to the compose file,
+# say): it is kept, and a newer one is put beside it as .new to compare.
 for f in docker-compose.yml Caddyfile .env.example; do
+  fresh="$DIR/$f.new"
   if [ -f "$HERE/$f" ] && [ "$HERE" != "$DIR" ]; then
-    cp "$HERE/$f" "$DIR/$f"
+    cp "$HERE/$f" "$fresh"
   elif [ ! -f "$DIR/$f" ]; then
-    curl -fsSL "https://raw.githubusercontent.com/philcharitou/kithara-server/${REF}/deploy/$f" -o "$DIR/$f"
+    curl -fsSL "https://raw.githubusercontent.com/philcharitou/kithara-server/${REF}/deploy/$f" -o "$fresh"
+  else
+    continue
+  fi
+  if [ ! -f "$DIR/$f" ] || [ "$f" = .env.example ]; then
+    mv "$fresh" "$DIR/$f"
+  elif cmp -s "$fresh" "$DIR/$f"; then
+    rm -f "$fresh"
+  else
+    echo "Keeping your $DIR/$f; this version's is beside it as $f.new, to compare."
   fi
 done
 # The server runs as user 1000 in the container and writes ids, uploads and merges into
@@ -126,21 +154,24 @@ if [ ! -f "$DIR/.env" ]; then
   fi
   PROFILES=public
   [ "$MODE" = home ] && PROFILES=""
-  sed -e "s|^KITHARA_DOMAIN=.*|KITHARA_DOMAIN=${DOMAIN}|" \
-      -e "s|^COMPOSE_PROFILES=.*|COMPOSE_PROFILES=${PROFILES}|" \
-      -e "s|^KITHARA_NAME=.*|KITHARA_NAME=${NAME:-Kithara}|" "$DIR/.env.example" > "$DIR/.env"
-  chmod 600 "$DIR/.env"
+  # Made beside it and moved into place whole: a run that stops half-way leaves no
+  # empty .env for the next run to keep.
+  install -m 600 "$DIR/.env.example" "$DIR/.env.making"
+  set_env "$DIR/.env.making" KITHARA_DOMAIN "$DOMAIN"
+  set_env "$DIR/.env.making" COMPOSE_PROFILES "$PROFILES"
+  set_env "$DIR/.env.making" KITHARA_NAME "${NAME:-Kithara}"
+  mv "$DIR/.env.making" "$DIR/.env"
 else
   echo "Keeping the settings in $DIR/.env."
-  [ -z "$DOMAIN" ] || sed -i "s|^KITHARA_DOMAIN=.*|KITHARA_DOMAIN=${DOMAIN}|" "$DIR/.env"
-  [ -z "$NAME" ] || sed -i "s|^KITHARA_NAME=.*|KITHARA_NAME=${NAME}|" "$DIR/.env"
+  [ -z "$DOMAIN" ] || set_env "$DIR/.env" KITHARA_DOMAIN "$DOMAIN"
+  [ -z "$NAME" ] || set_env "$DIR/.env" KITHARA_NAME "$NAME"
   if [ "$MODE" = home ]; then
-    sed -i "s|^COMPOSE_PROFILES=.*|COMPOSE_PROFILES=|" "$DIR/.env"
+    set_env "$DIR/.env" COMPOSE_PROFILES ""
   else
-    sed -i "s|^COMPOSE_PROFILES=.*|COMPOSE_PROFILES=public|" "$DIR/.env"
+    set_env "$DIR/.env" COMPOSE_PROFILES public
   fi
 fi
-DOMAIN="$(sed -n 's/^KITHARA_DOMAIN=//p' "$DIR/.env")"
+DOMAIN="$(env_value "$DIR/.env" KITHARA_DOMAIN)"
 
 # ---------------------------------------------------------------- firewall (public)
 if [ "$MODE" = public ] && command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
@@ -163,7 +194,10 @@ if [ "$MODE" = public ] && command -v iptables >/dev/null && command -v netfilte
 fi
 
 cd "$DIR"
-PROJECT="$(basename "$DIR")"
+# The volume is named after Compose's project, which it makes from the folder's name
+# (lower-cased, odd characters dropped): asked of Compose, not guessed.
+PROJECT="$(docker compose config 2>/dev/null | sed -n 's/^name: //p' | head -1)"
+[ -n "$PROJECT" ] || PROJECT="$(basename "$DIR" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
 VOLUME="${PROJECT}_kithara-data"
 
 # ---------------------------------------------------------------- restore
@@ -173,6 +207,8 @@ if [ -n "$RESTORE" ]; then
     die "This server already has accounts; not restoring over them."
   fi
   say "Restoring $(basename "$RESTORE")"
+  # Not under a running server, which keeps some of it in memory and would write it back.
+  docker compose stop kithara >/dev/null 2>&1 || true
   docker run --rm -v "$VOLUME":/data -v "$RESTORE":/backup.zip:ro alpine \
     sh -c 'cd /data && unzip -oq /backup.zip && chown -R 1000:1000 /data'
 fi
@@ -181,15 +217,20 @@ fi
 if [ "$MODE" = home ]; then say "Starting kithara-server"; else say "Starting kithara-server and Caddy"; fi
 docker compose pull -q
 docker compose up -d --remove-orphans
-# Moved home from the internet: Caddy is no longer wanted.
+# Moved home from the internet: Caddy is no longer wanted. Moved onto the internet from
+# home: Tailscale no longer serves it.
 [ "$MODE" = public ] || docker compose --profile public rm -sf caddy >/dev/null 2>&1 || true
+if [ "$MODE" = public ] && command -v tailscale >/dev/null; then
+  tailscale serve --https=443 off >/dev/null 2>&1 || true
+fi
 
 # At home: Tailscale passes HTTPS on its own address to the server on this machine.
 if [ "$MODE" = home ]; then
   say "Serving it on your Tailscale network (if asked, turn on HTTPS for your tailnet at the link)"
   tailscale serve --bg --https=443 http://127.0.0.1:8080
   DOMAIN="$(tailscale status --json --peers=false | sed -n 's/^[[:space:]]*"DNSName": "\(.*\)\.",*$/\1/p' | head -1)"
-  sed -i "s|^KITHARA_DOMAIN=.*|KITHARA_DOMAIN=${DOMAIN}|" "$DIR/.env"
+  [ -n "$DOMAIN" ] || die "Tailscale gave this machine no name: turn on MagicDNS and HTTPS in Tailscale's admin console (DNS page), then run this again."
+  set_env "$DIR/.env" KITHARA_DOMAIN "$DOMAIN"
 fi
 
 # An account to sign in with, if there is none yet.
@@ -198,7 +239,16 @@ if ! docker compose exec -T kithara test -f /data/users.json 2>/dev/null; then
   if [ -t 0 ]; then
     say "Make the first account (it is the admin)"
     read -rp "User name: " ADMIN
-    docker compose exec kithara kithara-server user add "$ADMIN"
+    # Typed unseen, and handed over on stdin: never on screen, in scrollback or in the
+    # list of running processes.
+    while :; do
+      read -rsp "Password (8 characters or more): " PW; echo
+      [ "${#PW}" -ge 8 ] && break
+      echo "That is under 8 characters; try again."
+    done
+    printf '%s\n' "$PW" | docker compose exec -T kithara kithara-server user add "$ADMIN" ||
+      echo "That didn't work; make it with:  cd $DIR && docker compose exec kithara kithara-server user add NAME"
+    unset PW
   else
     echo "Make the first account with:  cd $DIR && docker compose exec kithara kithara-server user add NAME"
   fi

@@ -125,6 +125,16 @@ func (f *libFlag) Set(v string) error {
 	return nil
 }
 
+// envBool reads a yes/no setting: 1, true, yes or on is yes; anything else ("0",
+// "false", empty) is no.
+func envBool(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
+}
+
 func envOr(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -138,7 +148,7 @@ func serveCmd(args []string) {
 	addr := fs.String("addr", envOr("KITHARA_ADDR", ":8080"), "address to listen on")
 	name := fs.String("name", envOr("KITHARA_NAME", "Kithara"), "library name shown in the apps")
 	rescan := fs.Duration("rescan", mustDuration(envOr("KITHARA_RESCAN", "10m")), "how often to look for new or changed books (0 = only at start)")
-	trustProxy := fs.Bool("trust-proxy", envOr("KITHARA_TRUST_PROXY", "") != "", "behind a reverse proxy: take client addresses from X-Forwarded-For")
+	trustProxy := fs.Bool("trust-proxy", envBool("KITHARA_TRUST_PROXY"), "behind a reverse proxy: take client addresses from X-Forwarded-For")
 	fs.Parse(args)
 
 	store, err := openStore(d.data)

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -190,7 +191,7 @@ func (l *library) newRoot(sp libSpec, first bool) *libRoot {
 	// ids-<slug>-<hash of the exact name>.json: the slug alone is the same for "Sci-Fi"
 	// and "Sci Fi", or for any two names without Latin letters ("library"), and two
 	// libraries sharing one file write over each other's records.
-	sum := sha256.Sum256([]byte(r.name))
+	sum := sha256.Sum256([]byte(strings.ToLower(r.name))) // names match whatever their case
 	r.idsPath = filepath.Join(l.dataDir, "ids-"+slug(r.name)+"-"+hex.EncodeToString(sum[:4])+".json")
 	older := filepath.Join(l.dataDir, "ids-"+slug(r.name)+".json") // before 0.9.2
 	switch {
@@ -986,13 +987,9 @@ func (l *library) buildBook(r *libRoot, dir string, files []string, fallbackTitl
 
 	tidy(&b)
 
-	// A file taken out of the folder (a cover, a metadata.json) changes the folder's
-	// date, and an edit taken back leaves its mark: either way the book moves forward.
-	if !loose {
-		if info, err := os.Stat(dir); err == nil {
-			b.UpdatedAt = max(b.UpdatedAt, info.ModTime().UnixMilli())
-		}
-	}
+	// An edit taken back leaves its mark, so the book still moves forward. (Not the
+	// folder's own date: the server writing .kithara-id into it would make every book
+	// look changed.)
 	b.UpdatedAt = max(b.UpdatedAt, changedAt(l.dataDir, id))
 
 	// What an admin set or matched, kept in the data folder, has the very last word.
@@ -1294,16 +1291,39 @@ func init() {
 
 var errProbeTimeout = errors.New("ffprobe took over two minutes; tried again next scan")
 
+const maxProbeOutput = 16 << 20
+
+var errProbeTooBig = errors.New("ffprobe said too much about this file (over 16 MB); is it really audio?")
+
+// capped passes on writes until left runs out, then fails them (which stops ffprobe).
+type capped struct {
+	w    io.Writer
+	left int
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if len(p) > c.left {
+		return 0, errProbeTooBig
+	}
+	c.left -= len(p)
+	return c.w.Write(p)
+}
+
 func ffprobe(path string) (probeResult, error) {
 	var out bytes.Buffer
 	// Local files only: a crafted "audio" file must not make ffprobe fetch anything.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "ffprobe", "-v", "quiet", "-protocol_whitelist", "file", "-print_format", "json", "-show_format", "-show_chapters", path)
-	cmd.Stdout = &out
+	// What it prints is read up to a limit: a crafted file with millions of chapters
+	// would otherwise fill memory.
+	cmd.Stdout = &capped{w: &out, left: maxProbeOutput}
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return probeResult{}, errProbeTimeout
+		}
+		if errors.Is(err, errProbeTooBig) {
+			return probeResult{}, err
 		}
 		return probeResult{}, fmt.Errorf("ffprobe: %w", err)
 	}
@@ -1321,16 +1341,19 @@ func ffprobe(path string) (probeResult, error) {
 	if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
 		return probeResult{}, err
 	}
-	secs, _ := strconv.ParseFloat(raw.Format.Duration, 64)
-	r := probeResult{V: probeVersion, DurationMs: int64(secs*1000 + 0.5), Tags: map[string]string{}}
+	secs, _ := finite(raw.Format.Duration)
+	r := probeResult{V: probeVersion, DurationMs: int64(max(secs, 0)*1000 + 0.5), Tags: map[string]string{}}
+	if len(raw.Chapters) > maxChapters {
+		raw.Chapters = raw.Chapters[:maxChapters]
+	}
 	for k, v := range raw.Format.Tags {
 		if k = strings.ToLower(k); usedTags[k] {
 			r.Tags[k] = clip(v, maxTagLen)
 		}
 	}
 	for i, c := range raw.Chapters {
-		s, _ := strconv.ParseFloat(c.Start, 64)
-		e, _ := strconv.ParseFloat(c.End, 64)
+		s, _ := finite(c.Start)
+		e, _ := finite(c.End)
 		title := c.Tags["title"]
 		if title == "" {
 			title = fmt.Sprintf("Chapter %d", i+1)

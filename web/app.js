@@ -429,7 +429,7 @@ function renderShell(current) {
 }
 
 async function signOut() {
-  stopPlayer(); // saves the place while the token still works
+  await stopPlayer(); // saves the place while the token still works
   try { await api("/api/auth/logout", { method: "POST" }); } catch { /* signed out regardless */ }
   endSession();
 }
@@ -918,6 +918,10 @@ function bulkBar(refill) {
   } }, label);
   const progressAll = (finished) => async (books) => {
     for (const b of books) {
+      if (player.book?.id === b.id) { // or the player would save its own place over the mark
+        if (finished) { player.done = true; player.audio.pause(); } else seekTo(0, false);
+        player.savedMovedAt = player.movedAt;
+      }
       const p = await api(`/api/progress/${encodeURIComponent(b.id)}`, { method: "PUT", body: { positionMs: finished ? b.durationMs : 0, updatedAt: Date.now(), finished } });
       state.progress.set(b.id, p);
     }
@@ -1457,7 +1461,14 @@ function userSheet(u, libraries) {
       if (editing) {
         const body = { role, libraries: libsValue() };
         if (pass.value) body.password = pass.value;
+        const ownPassword = u.name === state.me.name && body.password;
+        if (ownPassword) await stopPlayer(); // its place saved while this device is still signed in
         await api("/api/users/" + encodeURIComponent(u.name), { method: "PATCH", body });
+        if (ownPassword) {
+          // A new password signs every device out, this one too.
+          forgetToken();
+          return endSession("Your password is changed. Sign in with the new one.");
+        }
         if (u.name === state.me.name) state.me = await api("/api/me");
       } else {
         await api("/api/users", { method: "POST", body: { username: name.value, password: pass.value, role, libraries: libsValue() } });
@@ -1497,6 +1508,11 @@ const player = {
   saveAt: 0,
   sleepAt: 0, // epoch ms, or -1 for the end of the chapter
   done: false, // the book ran to its end: later saves keep it finished
+  // When the place last really moved (played, sought, finished): what a save is stamped
+  // with, so a paused or stale tab never outranks a phone that listened on since. 0:
+  // nothing moved since this book was loaded (or the file wouldn't play), nothing to save.
+  movedAt: 0,
+  savedMovedAt: 0, // the movedAt of the last save sent
   speed: 1,
   framing: false, // an animation-frame loop is running (playerFrame)
   // The bar and what is drawn in it.
@@ -1518,10 +1534,13 @@ function fileAt(ms) {
   return i;
 }
 
-function seekTo(ms, autoplay = !player.audio.paused) {
+// seekTo goes to ms in the playing book. restore is the place being put back when a book
+// is loaded, which is not the listener moving it.
+function seekTo(ms, autoplay = !player.audio.paused, { restore = false } = {}) {
   if (!player.book) return;
   ms = Math.max(0, Math.min(ms, player.book.durationMs - 250));
   player.done = false;
+  if (!restore) player.movedAt = Date.now();
   const i = fileAt(ms);
   const offset = (ms - player.files[i].start) / 1000;
   if (i !== player.index) {
@@ -1541,15 +1560,24 @@ async function playBook(id, atMs, { keepSheet = false } = {}) {
   if (!b) return;
   try {
     if (player.book && player.book.id !== id) await saveProgress();
+    // Where the book is now, from the server: this tab's copy may be hours old, and a
+    // phone may have listened on since.
+    if (atMs === undefined) {
+      try {
+        const fresh = (await api("/api/progress")).progress.find((p) => p.bookId === id);
+        if (fresh) state.progress.set(id, fresh);
+      } catch { /* the copy here will do */ }
+    }
     const link = await api(`/api/books/${encodeURIComponent(id)}/stream-link`, { method: "POST" });
     let start = 0;
     player.files = link.files.map((f) => { const out = { url: f.url, start, durationMs: f.durationMs }; start += f.durationMs; return out; });
     player.book = b;
     player.index = -1;
+    player.movedAt = player.savedMovedAt = 0;
     const p = progressOf(b);
     const from = atMs ?? (p && !p.finished ? p.positionMs : 0);
     setSpeed(Number(state.prefs.speed || 1));
-    seekTo(from, true);
+    seekTo(from, true, { restore: atMs === undefined });
     mediaSession();
     if (!keepSheet && dialog.open) dialog.close();
   } catch (e) { toast(e.message); }
@@ -1559,8 +1587,13 @@ async function saveProgress({ finished = false, keepalive = false } = {}) {
   const b = player.book;
   if (!b) return;
   finished = finished || player.done;
+  if (finished) player.movedAt = Math.max(player.movedAt, 1);
+  // Nothing moved since the last save (a paused tab hidden, a file that wouldn't play):
+  // nothing to say, and saying it "now" would beat newer listening elsewhere.
+  if (!player.movedAt || player.movedAt === player.savedMovedAt) return;
   const pos = finished ? b.durationMs : playerPosition();
-  const body = { positionMs: pos, updatedAt: Date.now(), finished };
+  const body = { positionMs: pos, updatedAt: player.movedAt, finished };
+  player.savedMovedAt = player.movedAt;
   const speed = player.speed || 1;
   if (speed !== 1) body.speed = speed;
   player.saveAt = Date.now();
@@ -1578,9 +1611,10 @@ function currentChapterAt(b, ms) {
   return b.chapters.findIndex((c) => ms >= c.startMs && ms < c.endMs);
 }
 
+// stopPlayer stops and unloads the book; it answers once the place is saved.
 function stopPlayer() {
-  if (!player.book) return;
-  saveProgress();
+  if (!player.book) return Promise.resolve();
+  const saved = saveProgress();
   player.audio.pause();
   player.audio.removeAttribute("src");
   player.audio.load();
@@ -1588,6 +1622,7 @@ function stopPlayer() {
   player.index = -1;
   player.sleepAt = 0;
   drawPlayer();
+  return saved;
 }
 
 player.audio.addEventListener("loadedmetadata", () => {
@@ -1600,6 +1635,7 @@ player.audio.addEventListener("ended", () => {
     seekTo(player.files[player.index + 1].start, true);
   } else {
     player.done = true;
+    player.movedAt = Date.now();
     saveProgress({ finished: true });
     toast(`Finished ${player.book.title}`);
     drawPlayer();
@@ -1628,6 +1664,7 @@ player.audio.addEventListener("error", () => {
 });
 player.audio.addEventListener("timeupdate", () => {
   if (!player.book) return;
+  if (!player.audio.paused && player.pendingSeek == null) player.movedAt = Date.now(); // listening moves it on
   const pos = playerPosition();
   if (!player.audio.paused && Date.now() - player.saveAt > 30000) saveProgress();
   if (player.sleepAt > 0 && Date.now() >= player.sleepAt) { player.sleepAt = 0; player.audio.pause(); toast("Sleep timer: paused"); }
@@ -1760,6 +1797,7 @@ function updatePlayerTime() {
 async function setProgress(b, finished) {
   if (player.book?.id === b.id) {
     if (finished) { player.done = true; player.audio.pause(); } else seekTo(0, false);
+    player.savedMovedAt = player.movedAt; // the mark below says it
   }
   try {
     const p = await api(`/api/progress/${encodeURIComponent(b.id)}`, { method: "PUT", body: { positionMs: finished ? b.durationMs : 0, updatedAt: Date.now(), finished } });

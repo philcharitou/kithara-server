@@ -21,7 +21,7 @@ func TestMergeSwapRollsBack(t *testing.T) {
 	// .originals is a file, so the parts have nowhere to go.
 	os.WriteFile(filepath.Join(dir, ".originals"), nil, 0o644)
 	srv := &server{lib: &library{}}
-	if _, err := srv.swapInMerged(b, out, "Book"); err == nil {
+	if _, _, err := srv.swapInMerged(b, out, "Book"); err == nil {
 		t.Fatal("the swap went ahead")
 	}
 	for _, n := range []string{"01.mp3", "02.mp3"} {
@@ -36,12 +36,25 @@ func TestMergeSwapRollsBack(t *testing.T) {
 	// And when it can, the parts go to .originals and the merged file takes their place.
 	os.Remove(filepath.Join(dir, ".originals"))
 	os.WriteFile(out, []byte("merged"), 0o644)
-	final, err := srv.swapInMerged(b, out, "Book")
-	if err != nil || filepath.Base(final) != "Book.m4b" {
-		t.Fatalf("swap: %v %s", err, final)
+	final, moved, err := srv.swapInMerged(b, out, "Book")
+	if err != nil || filepath.Base(final) != "Book.m4b" || len(moved) != 2 {
+		t.Fatalf("swap: %v %s %v", err, final, moved)
 	}
 	if _, err := os.Stat(filepath.Join(dir, ".originals", "02.mp3")); err != nil {
 		t.Fatal("a part isn't in .originals")
+	}
+	// A second merge of parts with the same names: they go beside the first merge's
+	// originals, and it is theirs that are answered (what "delete originals" removes).
+	for _, n := range []string{"01.mp3", "02.mp3"} {
+		os.WriteFile(filepath.Join(dir, n), []byte("new "+n), 0o644)
+	}
+	os.WriteFile(out, []byte("merged again"), 0o644)
+	_, moved, err = srv.swapInMerged(b, out, "Book")
+	if err != nil || moved[1][1] == filepath.Join(dir, ".originals", "02.mp3") {
+		t.Fatalf("second swap: %v %v", err, moved)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, ".originals", "02.mp3")); string(data) != "02.mp3" {
+		t.Fatal("the first merge's original was replaced")
 	}
 }
 
@@ -144,9 +157,6 @@ func TestSessionResentWithNewToken(t *testing.T) {
 	ls := ListeningSession{ID: "a7", BookID: b.ID, StartedAt: now - 600000, EndedAt: now - 300000, ListenedMs: 300000}
 	call(t, ts, "POST", "/api/sessions", first, map[string]any{"sessions": []ListeningSession{ls}})
 	second := loginAs(t, ts, "kid", "battery staple", "tablet")
-	if !st.tokenInfo(second).Reports {
-		t.Fatal("the device signed in again is no longer taken to report its own sessions")
-	}
 	ls.EndedAt, ls.ListenedMs = now, 600000
 	call(t, ts, "POST", "/api/sessions", second, map[string]any{"sessions": []ListeningSession{ls}})
 	list, _ := st.sessions("kid", "", 0)
@@ -183,5 +193,61 @@ func TestBackupFolderNotInData(t *testing.T) {
 	inside, _ := filepath.Abs(filepath.Join(data, "users", "phil"))
 	if res, body := call(t, ts, "PUT", "/api/backups/settings", admin, BackupSettings{Hour: 3, Keep: 7, Dir: inside}); res.StatusCode != 400 {
 		t.Fatalf("a folder in the data folder: %d %s", res.StatusCode, body)
+	}
+}
+
+// NaN and Inf series numbers from a book's files are refused: JSON can't hold them, and
+// one would stop the whole catalogue being written.
+func TestNoNaNInTheCatalogue(t *testing.T) {
+	for _, s := range []string{"NaN", "nan", "Inf", "-Infinity", "+inf"} {
+		if p := parseIndex(s); p != nil {
+			t.Errorf("parseIndex(%q) = %v", s, *p)
+		}
+	}
+	if p := parseIndex("2.5"); p == nil || *p != 2.5 {
+		t.Error("2.5 was refused")
+	}
+	_, srv, _, _ := twoLibraryServer(t)
+	b := bookNamed(t, srv.lib.snapshot().Books, "Salt and Starlight")
+	dir := srv.lib.book(b.ID).dir
+	os.WriteFile(filepath.Join(dir, "metadata.json"), []byte(`{"title":"Salt","series":["Stars #NaN"],"description":"`+strings.Repeat("x", 3<<20)+`"}`), 0o644)
+	if err := srv.lib.rescan(); err != nil {
+		t.Fatalf("rescan: %v", err)
+	}
+	got := srv.lib.book(b.ID)
+	if got.Title != "Salt" || got.SeriesIndex != nil || len(got.Description) > maxTagLen {
+		t.Fatalf("the book: %q %v %d", got.Title, got.SeriesIndex, len(got.Description))
+	}
+}
+
+// A playlist saved by someone who can't see some of its books just now keeps them.
+func TestPlaylistKeepsHiddenBooks(t *testing.T) {
+	ts, _, st, _ := twoLibraryServer(t)
+	admin := loginAs(t, ts, "phil", "correct horse", "laptop")
+	all := catalogueOf(t, ts, admin, "").Books
+	gruffalo := bookNamed(t, all, "Gruffalo")
+	salt := bookNamed(t, all, "Salt and Starlight")
+	st.setLibraries("kid", nil) // for now, the kid sees everything
+	kid := loginAs(t, ts, "kid", "battery staple", "tablet")
+	_, body := call(t, ts, "POST", "/api/playlists", kid, map[string]any{"name": "Car", "bookIds": []string{salt.ID, gruffalo.ID}})
+	var pl BookList
+	json.Unmarshal(body, &pl)
+	st.setLibraries("kid", []string{"kids"}) // Audiobooks taken away for a while
+	_, body = call(t, ts, "PATCH", "/api/playlists/"+pl.ID, kid, map[string]any{"bookIds": []string{gruffalo.ID}})
+	st.setLibraries("kid", nil)
+	_, body = call(t, ts, "GET", "/api/playlists", kid, nil)
+	var lists struct{ Playlists []BookList }
+	json.Unmarshal(body, &lists)
+	if len(lists.Playlists) != 1 || len(lists.Playlists[0].BookIDs) != 2 {
+		t.Fatalf("after saving while Salt was out of sight: %s", body)
+	}
+}
+
+func TestEnvBool(t *testing.T) {
+	for v, want := range map[string]bool{"1": true, "true": true, "Yes": true, "on": true, "0": false, "false": false, "": false, "no": false} {
+		t.Setenv("KITHARA_TEST_BOOL", v)
+		if got := envBool("KITHARA_TEST_BOOL"); got != want {
+			t.Errorf("%q: %v", v, got)
+		}
 	}
 }

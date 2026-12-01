@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"html"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -233,6 +234,7 @@ func sidecarMeta(dir string, plain map[string]string) (bookMeta, int64) {
 	if data := read("metadata.json"); data != nil {
 		merge(&m, parseABSMetadata(data))
 	}
+	clipMeta(&m)
 	return m, newest
 }
 
@@ -413,12 +415,48 @@ func parseOPF(data []byte) bookMeta {
 // ------------------------------------------------------------------ helpers
 
 func parseIndex(s string) *float64 {
-	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-	if err != nil {
+	f, ok := finite(s)
+	if !ok {
 		return nil
 	}
 	return &f
 }
+
+// finite reads a number, refusing NaN and ±Inf: ParseFloat takes "NaN" and "Inf" from a
+// tag or a file, and JSON can't hold them, so one would stop the whole catalogue being
+// written, for everyone.
+func finite(s string) (float64, bool) {
+	f, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0, false
+	}
+	return f, true
+}
+
+// clipMeta cuts what a book's folder says about it to sizes fit for the catalogue, as
+// tags are cut: every app downloads every book's details on each sync.
+func clipMeta(m *bookMeta) {
+	for _, f := range []*string{&m.Title, &m.Subtitle, &m.Author, &m.Narrator, &m.Series, &m.Publisher,
+		&m.PublishedYear, &m.Language, &m.ISBN, &m.ASIN} {
+		*f = clip(*f, 500)
+	}
+	m.Description = clip(m.Description, maxTagLen)
+	if len(m.Genres) > 20 {
+		m.Genres = m.Genres[:20]
+	}
+	for i := range m.Genres {
+		m.Genres[i] = clip(m.Genres[i], 100)
+	}
+	if len(m.Chapters) > maxChapters {
+		m.Chapters = m.Chapters[:maxChapters]
+	}
+	for i := range m.Chapters {
+		m.Chapters[i].Title = clip(m.Chapters[i].Title, 300)
+	}
+}
+
+// maxChapters is the most a book keeps, from any source.
+const maxChapters = 5000
 
 var yearInRe = regexp.MustCompile(`\b(1[5-9]|20)\d\d\b`)
 

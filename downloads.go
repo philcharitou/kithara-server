@@ -75,6 +75,7 @@ type Download struct {
 	Unavailable    bool     `json:"unavailable,omitempty"` // the plugin isn't answering
 	Skipped        []string `json:"skipped,omitempty"`     // files left out of the library
 	BookID         string   `json:"bookId,omitempty"`
+	Dest           string   `json:"dest,omitempty"` // the book's folder, once it is in place
 	CreatedAt      int64    `json:"createdAt"`
 	UpdatedAt      int64    `json:"updatedAt"`
 }
@@ -268,6 +269,13 @@ func (d *downloads) intake(id string) {
 	src, staging := filepath.Join(d.incoming, dl.ID), filepath.Join(root.path, ".kithara-incoming-"+dl.ID)
 	_, err := os.Stat(staging)
 	resumed := err == nil
+	// Stopped after the book's folder was put in place: only the finishing is left.
+	if !resumed && dl.Dest != "" {
+		if _, err := os.Stat(dl.Dest); err == nil {
+			d.finishIntake(dl, src, dl.Dest, dl.Skipped)
+			return
+		}
+	}
 	files, skipped, audio, err := collectIncoming(src)
 	switch {
 	case errors.Is(err, fs.ErrNotExist) && resumed:
@@ -320,10 +328,20 @@ func (d *downloads) intake(id string) {
 		undo("making the author's folder: " + err.Error())
 		return
 	}
+	// Noted before the rename, so a restart after it finishes rather than starting over.
+	dl, _ = d.change(id, func(x *Download) { x.Dest, x.Skipped = dest, skipped })
 	if err := os.Rename(staging, dest); err != nil {
+		d.change(id, func(x *Download) { x.Dest = "" })
 		undo("naming the book's folder: " + err.Error())
 		return
 	}
+	d.finishIntake(dl, src, dest, skipped)
+}
+
+// finishIntake ends a download whose book is in its folder in the library: rescans,
+// tells the plugin, tidies the incoming folder and says it's done.
+func (d *downloads) finishIntake(dl Download, src, dest string, skipped []string) {
+	id := dl.ID
 	if err := d.s.lib.rescan(); err != nil {
 		log.Printf("rescan after download %s: %v", id, err)
 	}
@@ -711,7 +729,7 @@ func (s *server) listDownloads(w http.ResponseWriter, r *http.Request, user, tok
 	out := []Download{}
 	for _, x := range d.list {
 		if admin || x.User == user {
-			x.Link, x.Description = "", "" // the apps get no links
+			x.Link, x.Description, x.Dest = "", "", "" // the apps get no links or server paths
 			out = append(out, x)
 		}
 	}

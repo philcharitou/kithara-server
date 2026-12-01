@@ -220,7 +220,7 @@ func (s *store) putPassword(name, password string, newOnly bool) error {
 	rec.Salt, rec.Hash, rec.Iter = hex.EncodeToString(salt), hex.EncodeToString(hash), pbkdfIterations
 	// A folder left by a removed user of this name is theirs, not the new account's.
 	if !exists {
-		if err := s.setAside(name); err != nil {
+		if err := s.setAside(name, 1); err != nil { // once: s.mu is held, everyone waits
 			return fmt.Errorf("a removed user's listening is still in the way: %w", err)
 		}
 	}
@@ -293,7 +293,7 @@ func (s *store) removeUser(name string) error {
 	// The listening state is small and precious; keep it aside rather than delete it,
 	// once any write to it in progress is done (without s.mu, so nobody else waits).
 	defer s.lockUser(name)()
-	if err := s.setAside(name); err != nil {
+	if err := s.setAside(name, 10); err != nil {
 		return fmt.Errorf("%s is removed, but their listening could not be set aside (it will be, before anyone else gets that name): %w", name, err)
 	}
 	return nil
@@ -301,15 +301,15 @@ func (s *store) removeUser(name string) error {
 
 // setAside renames a user's folder out of the way, keeping it: on removal, and again
 // before a new account takes the name, in case the first try failed (a file held open
-// on Windows) or a request already under way wrote to it after the removal. The
-// caller holds the user's lock.
-func (s *store) setAside(name string) error {
+// on Windows) or a request already under way wrote to it after the removal. It tries
+// that many times, a tenth of a second apart.
+func (s *store) setAside(name string, tries int) error {
 	old := filepath.Join(s.dir, "users", name)
 	if _, err := os.Stat(old); err != nil {
 		return nil
 	}
 	var err error
-	for try := 0; try < 10; try++ {
+	for try := 0; try < tries; try++ {
 		if err = os.Rename(old, old+".removed-"+time.Now().Format("20060102-150405.000")); err == nil {
 			return nil
 		}
@@ -425,16 +425,7 @@ func (s *store) issueToken(user, device string) (string, error) {
 			delete(s.tokens, t)
 		}
 	}
-	rec := tokenRecord{User: user, Device: clip(device, 64), CreatedAt: now, LastSeenAt: now}
-	// A device signing in again under its name, its old token still there, sends its own
-	// sessions as before: estimating them as well would count its listening twice.
-	for _, t := range s.tokens {
-		if t.User == user && t.Device == rec.Device && rec.Device != "" && t.Reports {
-			rec.Reports = true
-			break
-		}
-	}
-	s.tokens[token] = rec
+	s.tokens[token] = tokenRecord{User: user, Device: clip(device, 64), CreatedAt: now, LastSeenAt: now}
 	return token, s.saveTokens()
 }
 
