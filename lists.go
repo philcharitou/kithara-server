@@ -43,7 +43,10 @@ func (e badList) Error() string { return string(e) }
 
 func listStatus(err error) int {
 	var bad badList
-	if errors.As(err, &bad) {
+	switch {
+	case errors.Is(err, errNoList):
+		return http.StatusNotFound
+	case errors.As(err, &bad):
 		return http.StatusBadRequest
 	}
 	return http.StatusInternalServerError
@@ -161,7 +164,7 @@ func (s *server) listRoutes(m *http.ServeMux, kind string, shared bool) {
 	m.HandleFunc("GET /api/"+kind, s.withUser(func(w http.ResponseWriter, r *http.Request, user, token string) {
 		lists, err := s.lists.load(path(user))
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			serverError(w, err)
 			return
 		}
 		a := s.acct(user)
@@ -213,14 +216,11 @@ func (s *server) listRoutes(m *http.ServeMux, kind string, shared bool) {
 			out = lists[i]
 			return lists, nil
 		})
-		switch {
-		case errors.Is(err, errNoList):
-			writeError(w, http.StatusNotFound, err.Error())
-		case err != nil:
+		if err != nil {
 			writeError(w, listStatus(err), err.Error())
-		default:
-			writeJSONResponse(w, 200, out)
+			return
 		}
+		writeJSONResponse(w, 200, out)
 	}))
 	m.HandleFunc("DELETE /api/"+kind+"/{id}", edit(func(w http.ResponseWriter, r *http.Request, user, token string) {
 		err := s.lists.change(path(user), func(lists []BookList) ([]BookList, error) {
@@ -230,12 +230,8 @@ func (s *server) listRoutes(m *http.ServeMux, kind string, shared bool) {
 			}
 			return slices.Delete(lists, i, i+1), nil
 		})
-		if errors.Is(err, errNoList) {
-			writeError(w, http.StatusNotFound, err.Error())
-			return
-		}
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			writeError(w, listStatus(err), err.Error())
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)

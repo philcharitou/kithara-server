@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -97,11 +96,9 @@ func newPlugins(dir string) *pluginBox {
 	p := &pluginBox{path: filepath.Join(dir, "plugins.json"), slots: make(chan struct{}, 16), client: &http.Client{
 		Timeout: pluginCallTimeout,
 		// The secret goes to the address the admin gave, and nowhere else.
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		CheckRedirect: noRedirects,
 	}}
-	if err := readJSON(p.path, &p.list); err != nil {
-		log.Printf("plugins.json: %v", err)
-	}
+	loadJSON(p.path, &p.list)
 	return p
 }
 
@@ -175,7 +172,7 @@ func (p *pluginBox) call(ctx context.Context, pl Plugin, method, path string, in
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "kithara-server/"+serverVersion)
+	req.Header.Set("User-Agent", userAgent)
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -184,11 +181,7 @@ func (p *pluginBox) call(ctx context.Context, pl Plugin, method, path string, in
 	}
 	res, err := p.client.Do(req)
 	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err // the address is already known; keep the reason
-		}
-		return fmt.Errorf("could not reach it: %w", err)
+		return fmt.Errorf("could not reach it: %w", withoutURL(err))
 	}
 	defer res.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, maxPluginAnswer+1))
@@ -504,7 +497,7 @@ func (s *server) deletePlugin(w http.ResponseWriter, r *http.Request, user, toke
 	}
 	p.mu.Unlock()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

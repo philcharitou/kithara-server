@@ -91,12 +91,9 @@ if [ -f "$DIR/.env" ] && grep -q '^COMPOSE_PROFILES=' "$DIR/.env"; then
   WAS=public
   [ -n "$(env_value "$DIR/.env" COMPOSE_PROFILES)" ] || WAS=home
 fi
-if [ -z "$MODE" ]; then
-  MODE=public
-  if [ -f "$DIR/.env" ] && grep -q '^COMPOSE_PROFILES=' "$DIR/.env" && [ -z "$(env_value "$DIR/.env" COMPOSE_PROFILES)" ]; then
-    MODE=home
-  fi
-fi
+[ -n "$MODE" ] || MODE="${WAS:-public}"
+PROFILES=public # what Compose starts: Caddy too, on the internet; only the server at home
+[ "$MODE" = home ] && PROFILES=""
 
 # ---------------------------------------------------------------- Tailscale (home)
 if [ "$MODE" = home ]; then
@@ -169,8 +166,6 @@ if [ ! -f "$DIR/.env" ]; then
     DOMAIN="${IP//./-}.sslip.io"
     echo "No --domain given: using $DOMAIN (works without DNS; a domain of your own can replace it later in $DIR/.env)."
   fi
-  PROFILES=public
-  [ "$MODE" = home ] && PROFILES=""
   # Made beside it and moved into place whole: a run that stops half-way leaves no
   # empty .env for the next run to keep.
   install -m 600 "$DIR/.env.example" "$DIR/.env.making"
@@ -182,11 +177,7 @@ else
   echo "Keeping the settings in $DIR/.env."
   [ -z "$DOMAIN" ] || set_env "$DIR/.env" KITHARA_DOMAIN "$DOMAIN"
   [ -z "$NAME" ] || set_env "$DIR/.env" KITHARA_NAME "$NAME"
-  if [ "$MODE" = home ]; then
-    set_env "$DIR/.env" COMPOSE_PROFILES ""
-  else
-    set_env "$DIR/.env" COMPOSE_PROFILES public
-  fi
+  set_env "$DIR/.env" COMPOSE_PROFILES "$PROFILES"
 fi
 DOMAIN="$(env_value "$DIR/.env" KITHARA_DOMAIN)"
 
@@ -257,6 +248,7 @@ if [ "$MODE" = home ]; then
 fi
 
 # An account to sign in with, if there is none yet.
+ADD_USER="cd \"$DIR\" && docker compose exec kithara kithara-server user add NAME"
 sleep 3
 if ! docker compose exec -T kithara test -f /data/users.json 2>/dev/null; then
   if [ -t 0 ]; then
@@ -274,11 +266,11 @@ if ! docker compose exec -T kithara test -f /data/users.json 2>/dev/null; then
     if [ -n "$PW" ] && printf '%s\n' "$PW" | docker compose exec -T kithara kithara-server user add "$ADMIN"; then
       :
     else
-      echo "No account made; make it with:  cd \"$DIR\" && docker compose exec kithara kithara-server user add NAME"
+      echo "No account made; make it with:  $ADD_USER"
     fi
     unset PW
   else
-    echo "Make the first account with:  cd \"$DIR\" && docker compose exec kithara kithara-server user add NAME"
+    echo "Make the first account with:  $ADD_USER"
   fi
 fi
 
@@ -288,17 +280,14 @@ else
   IP="$(curl -fsS4 https://api.ipify.org 2>/dev/null || hostname -I | cut -d' ' -f1)"
 fi
 # Copied in as root where it can sign in over SSH (a cloud server), else as the user who
-# ran sudo (a machine at home), by way of their home folder.
+# ran sudo (a machine at home), into a books folder in that login's home (a plain path:
+# no spaces for older scp, no ~ for rsync to take literally), then moved in from there.
 WHO="${SUDO_USER:-root}"
 [ "$MODE" = public ] && WHO=root
-# Paths in quotes, so commands copied from here work when they have spaces in them.
-if [ "$WHO" = root ]; then
-  TO="${DIR}/books/"
-  AFTER="ssh root@${IP} 'chown -R 1000:1000 \"${DIR}/books\"'"
-else
-  TO="~/books/"
-  AFTER="then on this machine:  sudo cp -a ~/books/. \"${DIR}/books/\" && sudo chown -R 1000:1000 \"${DIR}/books\""
-fi
+# scp won't make the folder it copies into, so it's made here, owned by that login.
+WHOHOME="$(getent passwd "$WHO" | cut -d: -f6)"
+[ -n "$WHOHOME" ] && install -d -o "$WHO" -g "$(id -gn "$WHO")" "$WHOHOME/books"
+AFTER="then on this machine:  sudo cp -a ~/books/. \"${DIR}/books/\" && sudo chown -R 1000:1000 \"${DIR}/books\""
 say "Done"
 cat <<EOF
   Address:   https://${DOMAIN}   (the certificate can take a minute the first time)
@@ -314,8 +303,8 @@ cat <<EOF
 
   Copy your books in: the folders that hold your libraries (Audiobooks, Kids…) go into
   ${DIR}/books, hidden .kithara-id files included (they keep each book the same book):
-    rsync -avPs /path/to/books/ "${WHO}@${IP}:${TO}"        (Linux, macOS)
-    scp -r "C:\path\to\books\Audiobooks" "${WHO}@${IP}:${TO}"   (Windows)
+    rsync -avP /path/to/books/ ${WHO}@${IP}:books/        (Linux, macOS)
+    scp -r "C:\path\to\books\Audiobooks" ${WHO}@${IP}:books/   (Windows)
     ${AFTER}
   then press Rescan on the web page.
 

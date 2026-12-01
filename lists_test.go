@@ -352,14 +352,14 @@ func TestOIDCSignIn(t *testing.T) {
 	// The admin links their own account from its page; after that the provider signs
 	// them in to it.
 	var link struct{ Code string }
-	res, body := call(t, ts, "POST", "/api/oidc/link", admin, nil)
+	_, body := call(t, ts, "POST", "/api/oidc/link", admin, nil)
 	json.Unmarshal(body, &link)
 	p.sub, p.name = "phil-at-idp", "whatever"
 	// Sent to someone else (no cookie from the page that asked), it links nobody.
 	if _, msg := oidcSignIn(t, ts, "&link="+link.Code); msg == "" {
 		t.Fatal("a link code worked in another browser")
 	}
-	res, body = call(t, ts, "POST", "/api/oidc/link", admin, nil)
+	res, body := call(t, ts, "POST", "/api/oidc/link", admin, nil)
 	json.Unmarshal(body, &link)
 	if token, msg := oidcSignIn(t, ts, "&link="+link.Code, res.Cookies()...); msg != "" || st.userFor(token) != "phil" {
 		t.Fatalf("linking: %q", msg)

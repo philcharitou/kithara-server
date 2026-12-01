@@ -45,6 +45,30 @@ func TestProgressClockAhead(t *testing.T) {
 	}
 }
 
+// A device whose clock is off, ahead or behind, sends its clock with the record, and the
+// server puts the record on its own clock: an hour slow no longer loses to everyone.
+func TestProgressSentAtCorrectsClocks(t *testing.T) {
+	ts, _, _, _ := twoLibraryServer(t)
+	phone := loginAs(t, ts, "phil", "correct horse", "phone")
+	b := bookNamed(t, catalogueOf(t, ts, phone, "").Books, "Salt and Starlight")
+	now := time.Now().UnixMilli()
+	// The phone saves first, with a right clock.
+	call(t, ts, "PUT", "/api/progress/"+b.ID, phone, Progress{PositionMs: 2000, UpdatedAt: now - 1000})
+	// A laptop an hour slow listens on, a second later by its own clock's reckoning.
+	slow := now - 60*60*1000
+	res, body := call(t, ts, "PUT", "/api/progress/"+b.ID, phone, Progress{PositionMs: 4000, UpdatedAt: slow, SentAt: slow})
+	var stored Progress
+	json.Unmarshal(body, &stored)
+	if res.StatusCode != 200 || stored.PositionMs != 4000 || stored.UpdatedAt < now-1000 || stored.SentAt != 0 {
+		t.Fatalf("the slow laptop's save: %d %+v", res.StatusCode, stored)
+	}
+	// Listening synced late keeps its age: a record from 10 minutes before it was sent.
+	res, _ = call(t, ts, "PUT", "/api/progress/"+b.ID, phone, Progress{PositionMs: 1000, UpdatedAt: slow - 10*60*1000, SentAt: slow})
+	if res.StatusCode != 409 {
+		t.Fatalf("an older record synced late won: %d", res.StatusCode)
+	}
+}
+
 // Taking an edit back moves the book's updatedAt forward, as making it did, so apps that
 // refresh a book when it moves forward drop the old cover and title.
 func TestUndoingAnEditMovesForward(t *testing.T) {

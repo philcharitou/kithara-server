@@ -501,11 +501,10 @@ func mustDuration(s string) time.Duration {
 
 // trunc shortens s to n characters (not bytes, so a title is never cut mid-letter).
 func trunc(s string, n int) string {
-	r := []rune(s)
-	if len(r) <= n {
+	if len([]rune(s)) <= n {
 		return s
 	}
-	return string(r[:n-1]) + "…"
+	return clip(s, n-1) + "…"
 }
 
 func fmtDuration(ms int64) string {

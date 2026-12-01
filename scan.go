@@ -127,6 +127,7 @@ type libRoot struct {
 	problems []Problem         // files its last good scan skipped
 	lastErr  string            // why the last scan of it failed, if it did
 	idsNew   bool              // no records of its own when set up: may adopt another's
+	idsFrom  string            // the file its records were read from, when not idsPath
 }
 
 // catalogueView is a catalogue as served: its JSON, built once per scan, and its ETag.
@@ -200,9 +201,10 @@ func (l *library) newRoot(sp libSpec, first bool) *libRoot {
 		_ = readJSON(r.idsPath, &r.ids)
 	case fileExists(older):
 		_ = readJSON(older, &r.ids)
-		r.idsDirty = len(r.ids) > 0 // written to the new name on the first scan
+		r.idsDirty, r.idsFrom = len(r.ids) > 0, older // written to the new name on the first scan
 	case first && fileExists(filepath.Join(l.dataDir, "ids.json")):
-		_ = readJSON(filepath.Join(l.dataDir, "ids.json"), &r.ids)
+		r.idsFrom = filepath.Join(l.dataDir, "ids.json")
+		_ = readJSON(r.idsFrom, &r.ids)
 		r.idsDirty = len(r.ids) > 0
 	default:
 		// No records of its own anywhere (not merely unreadable): it may take over those
@@ -238,16 +240,20 @@ func (l *library) adoptIds(r *libRoot, dirs []bookDir, loose []string) {
 	if len(rels) == 0 {
 		return
 	}
-	// Not the records of a library loaded now, under either of its names, nor ids.json,
-	// which the first library takes over: their ids are in use.
-	inUse := map[string]bool{r.idsPath: true, filepath.Join(l.dataDir, "ids.json"): true}
+	// Not the records a library loaded now uses (its file, or the one it was read from,
+	// ids.json included): their ids are in use.
+	inUse := map[string]bool{r.idsPath: true}
 	l.mu.RLock()
 	for _, o := range l.roots {
 		inUse[o.idsPath] = true
 		inUse[filepath.Join(l.dataDir, "ids-"+slug(o.name)+".json")] = true
+		if o.idsFrom != "" {
+			inUse[o.idsFrom] = true
+		}
 	}
 	l.mu.RUnlock()
 	candidates, _ := filepath.Glob(filepath.Join(l.dataDir, "ids-*.json"))
+	candidates = append(candidates, filepath.Join(l.dataDir, "ids.json"))
 	best, bestHits := "", 0
 	var bestIDs map[string]string
 	for _, c := range candidates {

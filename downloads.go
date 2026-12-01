@@ -99,18 +99,11 @@ type downloads struct {
 func newDownloads(s *server) *downloads {
 	d := &downloads{s: s, path: filepath.Join(s.store.dir, "downloads.json"), wake: make(chan struct{}, 1), moving: map[string]bool{}, starting: map[string]int{},
 		incoming: envOr("KITHARA_INCOMING", filepath.Join(s.store.dir, "incoming"))}
-	if err := readJSON(d.path, &d.list); err != nil {
-		log.Printf("downloads.json: %v", err)
-	}
+	loadJSON(d.path, &d.list)
 	return d
 }
 
-func (d *downloads) poke() {
-	select {
-	case d.wake <- struct{}{}:
-	default:
-	}
-}
+func (d *downloads) poke() { nudge(d.wake) }
 
 // change updates one download and saves the list; false if it is gone.
 func (d *downloads) change(id string, f func(*Download)) (Download, bool) {
@@ -369,7 +362,7 @@ func stillInside(root, path string) error {
 	if err != nil {
 		return err
 	}
-	if rel, err := filepath.Rel(root, dir); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if !within(dir, root) {
 		return errors.New("its folder now leads outside the download")
 	}
 	return nil
@@ -675,7 +668,7 @@ func (s *server) startDownload(w http.ResponseWriter, r *http.Request, user, tok
 	err = writeJSONCompact(d.path, d.list)
 	d.mu.Unlock()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	d.poke()
@@ -759,7 +752,7 @@ func (s *server) cancelDownload(w http.ResponseWriter, r *http.Request, user, to
 	d.mu.Unlock()
 	os.RemoveAll(filepath.Join(d.incoming, dl.ID))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

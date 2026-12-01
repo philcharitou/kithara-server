@@ -312,7 +312,7 @@ func (s *server) chapterNames(w http.ResponseWriter, r *http.Request, user, toke
 	}
 	t, err := s.loadTranscript(b)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	// A book without chapters has none to name (its one "chapter" is the whole book).

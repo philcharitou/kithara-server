@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"runtime"
 	"strconv"
@@ -338,6 +339,29 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSONResponse(w, status, map[string]string{"error": msg})
 }
 
+// serverError answers 500 with what went wrong (a file that wouldn't write, say).
+func serverError(w http.ResponseWriter, err error) {
+	writeError(w, http.StatusInternalServerError, err.Error())
+}
+
+// userAgent is what the server says it is when it calls out (plugins, covers, hooks,
+// metadata providers).
+var userAgent = "kithara-server/" + serverVersion
+
+// noRedirects keeps a client where it was sent: a secret in a header or address must not
+// follow a redirect elsewhere.
+func noRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
+// withoutURL is a request's error without the address, which can hold a secret (a hook's
+// token) and is known to the caller anyway.
+func withoutURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
+}
+
 func readBody(r *http.Request, v any) error {
 	r.Body = http.MaxBytesReader(nil, r.Body, 1<<20)
 	dec := json.NewDecoder(r.Body)
@@ -411,7 +435,7 @@ func (s *server) auth(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := s.store.issueToken(in.Username, in.Device)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	writeJSONResponse(w, 200, map[string]string{"token": token, "user": in.Username, "role": s.acct(in.Username).Role})
@@ -419,7 +443,7 @@ func (s *server) auth(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) logout(w http.ResponseWriter, r *http.Request, user, token string) {
 	if err := s.store.revokeToken(token); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -458,7 +482,7 @@ func (s *server) librariesHandler(w http.ResponseWriter, r *http.Request, user, 
 
 func (s *server) rescan(w http.ResponseWriter, r *http.Request, user, token string) {
 	if err := s.lib.rescan(); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	writeJSONResponse(w, 200, map[string]any{"books": s.lib.count()})
@@ -467,7 +491,7 @@ func (s *server) rescan(w http.ResponseWriter, r *http.Request, user, token stri
 func (s *server) allProgress(w http.ResponseWriter, r *http.Request, user, token string) {
 	list, err := s.store.allProgress(user)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	writeJSONResponse(w, 200, map[string]any{"progress": list})
@@ -485,15 +509,22 @@ func (s *server) putProgress(w http.ResponseWriter, r *http.Request, user, token
 		return
 	}
 	in.BookID = bookID
+	now := time.Now().UnixMilli()
 	if in.UpdatedAt == 0 {
-		in.UpdatedAt = time.Now().UnixMilli()
+		in.UpdatedAt = now
+	} else if in.SentAt > 0 {
+		// A device's clock may be off by minutes or hours: its record is put on this
+		// server's clock (only the offset goes, so listening synced later keeps its
+		// order). Last-write-wins then compares like with like, whichever clock is wrong.
+		in.UpdatedAt += now - in.SentAt
 	}
+	in.SentAt = 0
 	if b.DurationMs > 0 && in.PositionMs > b.DurationMs {
 		in.PositionMs = b.DurationMs
 	}
 	stored, accepted, err := s.store.putProgress(user, token, in)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	if !accepted {
@@ -506,7 +537,7 @@ func (s *server) putProgress(w http.ResponseWriter, r *http.Request, user, token
 
 func (s *server) deleteProgress(w http.ResponseWriter, r *http.Request, user, token string) {
 	if err := s.store.deleteProgress(user, r.PathValue("bookId")); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -516,7 +547,7 @@ func (s *server) sessionsHandler(w http.ResponseWriter, r *http.Request, user, t
 	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
 	list, err := s.store.sessions(user, r.URL.Query().Get("bookId"), since)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	writeJSONResponse(w, 200, map[string]any{"sessions": list})
@@ -549,11 +580,11 @@ func (s *server) reportSessions(w http.ResponseWriter, r *http.Request, user, to
 		in.Sessions[i].Title, in.Sessions[i].Author = "", ""
 	}
 	if err := s.store.markReporting(token); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	if err := s.store.addSessions(user, s.store.tokenInfo(token).Device, deviceID(token), in.Sessions); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	writeJSONResponse(w, 200, map[string]int{"stored": len(in.Sessions)})
@@ -569,12 +600,12 @@ func (s *server) statsHandler(w http.ResponseWriter, r *http.Request, user, toke
 	}
 	sessions, err := s.store.sessions(user, "", 0)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	progress, err := s.store.allProgress(user)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	writeJSONResponse(w, 200, buildStats(sessions, progress, tz, time.Now()))
@@ -583,7 +614,7 @@ func (s *server) statsHandler(w http.ResponseWriter, r *http.Request, user, toke
 func (s *server) allBookmarks(w http.ResponseWriter, r *http.Request, user, token string) {
 	list, err := s.store.allBookmarks(user)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	writeJSONResponse(w, 200, map[string]any{"bookmarks": list})
@@ -603,7 +634,7 @@ func (s *server) addBookmark(w http.ResponseWriter, r *http.Request, user, token
 	in.ID = ""
 	stored, err := s.store.addBookmark(user, in)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	writeJSONResponse(w, http.StatusCreated, stored)
@@ -612,7 +643,7 @@ func (s *server) addBookmark(w http.ResponseWriter, r *http.Request, user, token
 func (s *server) deleteBookmark(w http.ResponseWriter, r *http.Request, user, token string) {
 	found, err := s.store.deleteBookmark(user, r.PathValue("bookId"), r.PathValue("id"))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	if !found {

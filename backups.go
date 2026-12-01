@@ -52,9 +52,7 @@ func (s *server) backupSettingsPath() string { return filepath.Join(s.store.dir,
 
 func newBackups(s *server) *backups {
 	b := &backups{s: s, wake: make(chan struct{}, 1)}
-	if err := readJSON(s.backupSettingsPath(), &b.cfg); err != nil {
-		log.Printf("backups.json: %v", err)
-	}
+	loadJSON(s.backupSettingsPath(), &b.cfg)
 	return b
 }
 
@@ -116,22 +114,9 @@ func (b *backups) now() (BackupResult, error) {
 			return err
 		}
 		name := "kithara-backup-" + time.Now().Format("2006-01-02-1504") + ".zip"
-		f, err := os.CreateTemp(dir, ".kithara-backup-*.tmp")
-		if err != nil {
-			return err
-		}
-		err = writeBackup(b.s.store.dir, f)
-		if err == nil {
-			err = f.Sync()
-		}
-		if cerr := f.Close(); err == nil {
-			err = cerr
-		}
-		if err == nil {
-			err = os.Rename(f.Name(), filepath.Join(dir, name))
-		}
-		if err != nil {
-			os.Remove(f.Name())
+		if err := replaceFile(filepath.Join(dir, name), ".kithara-backup-*.tmp", 0o600, func(w io.Writer) error {
+			return writeBackup(b.s.store.dir, w)
+		}); err != nil {
 			return err
 		}
 		res.File = name
@@ -235,7 +220,7 @@ func (s *server) backupStatus(w http.ResponseWriter, r *http.Request, user, toke
 	b := s.backups
 	files, err := b.list(b.dir())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	b.mu.Lock()
@@ -289,20 +274,17 @@ func (s *server) putBackupSettings(w http.ResponseWriter, r *http.Request, user,
 	}
 	b.mu.Unlock()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
-	select {
-	case b.wake <- struct{}{}:
-	default:
-	}
+	nudge(b.wake)
 	s.backupStatus(w, r, user, token)
 }
 
 func (s *server) backupNow(w http.ResponseWriter, r *http.Request, user, token string) {
 	res, err := s.backups.now()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	writeJSONResponse(w, http.StatusCreated, res)

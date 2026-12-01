@@ -52,7 +52,11 @@ Files can also carry `mimeType`.
   and also when one is taken back (a custom cover removed, edits undone): it never goes
   back in time. The existing "skip unchanged books" logic already picks that up. Fetch
   the cover again when `updatedAt` changes, unless the user chose their own cover.
-- Progress stamped more than 5 minutes in the future (a phone whose clock runs fast) is
+- Send `sentAt`, the device's clock when it sends the record, with every
+  `PUT /api/progress`: the server takes the difference between that and its own clock off
+  `updatedAt`, so a device whose clock is wrong (ahead or behind) still compares fairly
+  with the others, and listening synced late keeps its age. Without `sentAt`, progress
+  stamped more than 5 minutes in the future (a phone whose clock runs fast) is
   stored as of the server's time. Keep the `updatedAt` of the record the server answers
   with (`200` or `409`), not your own: otherwise a fast clock leaves the device's record
   newer than everything the server sends back, and it stops taking other devices'

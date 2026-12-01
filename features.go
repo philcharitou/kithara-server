@@ -92,7 +92,7 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request, user, to
 	}
 	fresh, err := s.store.issueToken(user, was.Device)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	// The same device: if it sent its own sessions, the server still mustn't estimate
@@ -203,7 +203,7 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request, user, token stri
 	}
 	if err := os.Rename(tmp, dst); err != nil {
 		os.Remove(tmp)
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	log.Printf("%s uploaded %s to %q (%d bytes)", user, rel, root.name, n)
@@ -288,7 +288,7 @@ func (s *server) putChapters(w http.ResponseWriter, r *http.Request, user, token
 			m["chapters"] = chs
 		}
 	}); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	s.afterMetadataChange(w, id)
@@ -417,13 +417,10 @@ func (s *server) putSettings(w http.ResponseWriter, r *http.Request, user, token
 	}
 	s.settings.mu.Unlock()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
-	select {
-	case s.settings.wake <- struct{}{}:
-	default:
-	}
+	nudge(s.settings.wake)
 	s.getSettings(w, r, user, token)
 }
 
@@ -455,7 +452,7 @@ func (s *server) activity(w http.ResponseWriter, r *http.Request, user, token st
 	for _, name := range s.store.users() {
 		list, err := s.store.sessions(name, "", since)
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
+			serverError(w, err)
 			return
 		}
 		sum := userSum{Name: name, Sessions: len(list)}

@@ -433,7 +433,9 @@ Standard library only; no dependencies to fetch.
 
 Everything the app talks is in the protocol document. Server specifics:
 
-- `PUT /api/progress/{bookId}` clamps `positionMs` to the book's duration and answers
+- `PUT /api/progress/{bookId}` takes an optional `sentAt` (the device's clock when it
+  sends), and moves `updatedAt` onto the server's clock by the difference, so devices
+  whose clocks disagree compare fairly. It clamps `positionMs` to the book's duration and answers
   `409` with the stored record when the incoming `updatedAt` is older.
 - `GET /api/library` carries an `ETag`; send it back as `If-None-Match` to get `304`
   when nothing has changed.

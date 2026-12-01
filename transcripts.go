@@ -249,7 +249,7 @@ func (s *server) getTranscript(w http.ResponseWriter, r *http.Request, user, tok
 	}
 	t, err := s.loadTranscript(b)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	writeMaybeGzip(w, r, transcriptView(b, t))
@@ -323,7 +323,7 @@ func (s *server) putChapterTranscript(w http.ResponseWriter, r *http.Request, us
 	}
 	entry := transcribed{Status: in.Status, Model: in.Model, Engine: in.Engine, UpdatedAt: time.Now().UnixMilli()}
 	if err := s.saveChapter(b, c, entry, ps); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	s.getTranscript(w, r, user, token)
@@ -340,7 +340,7 @@ func (s *server) deleteTranscript(w http.ResponseWriter, r *http.Request, user, 
 	delete(s.tdone, b.ID)
 	s.tmu.Unlock()
 	if err != nil && !os.IsNotExist(err) {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

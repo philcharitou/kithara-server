@@ -70,9 +70,7 @@ type delivery struct {
 func newHooks(dir string) *hooks {
 	h := &hooks{path: filepath.Join(dir, "hooks.json"), queues: map[string]chan hookEvent{},
 		client: &http.Client{Timeout: 10 * time.Second}}
-	if err := readJSON(h.path, &h.list); err != nil {
-		log.Printf("hooks.json: %v", err)
-	}
+	loadJSON(h.path, &h.list)
 	return h
 }
 
@@ -85,6 +83,16 @@ func (h *hooks) queue(hk Hook) chan hookEvent {
 		go h.deliver(hk.ID, q)
 	}
 	return q
+}
+
+func (h *hooks) get(id string) (Hook, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	i := slices.IndexFunc(h.list, func(hk Hook) bool { return hk.ID == id })
+	if i < 0 {
+		return Hook{}, false
+	}
+	return h.list[i], true
 }
 
 // hookHost names a hook in the log by its host only: the rest of its address is often
@@ -119,14 +127,8 @@ func (s *server) notify(event, message string, data map[string]any) {
 // removed meanwhile is left alone.
 func (h *hooks) deliver(id string, q chan hookEvent) {
 	for ev := range q {
-		h.mu.Lock()
-		i := slices.IndexFunc(h.list, func(hk Hook) bool { return hk.ID == id })
-		var hk Hook
-		if i >= 0 {
-			hk = h.list[i]
-		}
-		h.mu.Unlock()
-		if i < 0 {
+		hk, ok := h.get(id)
+		if !ok {
 			continue
 		}
 		var err error
@@ -149,7 +151,7 @@ var errHookRefused = errors.New("refused")
 
 func (h *hooks) post(d delivery) error {
 	var body []byte
-	headers := map[string]string{"Content-Type": "application/json", "User-Agent": "kithara-server/" + serverVersion}
+	headers := map[string]string{"Content-Type": "application/json", "User-Agent": userAgent}
 	switch d.hook.Format {
 	case "ntfy":
 		body = []byte(d.ev.Message)
@@ -174,11 +176,7 @@ func (h *hooks) post(d delivery) error {
 	}
 	res, err := h.client.Do(req)
 	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			err = ue.Err // without the address, which holds the hook's secret
-		}
-		return err
+		return withoutURL(err)
 	}
 	res.Body.Close()
 	if res.StatusCode >= 400 && res.StatusCode < 500 && res.StatusCode != http.StatusTooManyRequests {
@@ -239,7 +237,7 @@ func (s *server) addHook(w http.ResponseWriter, r *http.Request, user, token str
 	}
 	h.mu.Unlock()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	writeJSONResponse(w, http.StatusCreated, in)
@@ -259,7 +257,7 @@ func (s *server) deleteHook(w http.ResponseWriter, r *http.Request, user, token 
 	}
 	h.mu.Unlock()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -268,14 +266,8 @@ func (s *server) deleteHook(w http.ResponseWriter, r *http.Request, user, token 
 // testHook sends a test event to one hook, straight away, and says how it went.
 func (s *server) testHook(w http.ResponseWriter, r *http.Request, user, token string) {
 	h := s.hooks
-	h.mu.Lock()
-	i := slices.IndexFunc(h.list, func(hk Hook) bool { return hk.ID == r.PathValue("id") })
-	var hk Hook
-	if i >= 0 {
-		hk = h.list[i]
-	}
-	h.mu.Unlock()
-	if i < 0 {
+	hk, ok := h.get(r.PathValue("id"))
+	if !ok {
 		writeError(w, http.StatusNotFound, "no such hook")
 		return
 	}

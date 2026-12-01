@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -411,13 +410,9 @@ func saveOverride(dataDir, id string, c MatchCandidate) error {
 
 // overrideLocks serialises changes to one book's saved metadata: details and chapters
 // are saved by different requests into the same file.
-var overrideLocks sync.Map // book id -> *sync.Mutex
+var overrideLocks keyedLocks
 
-func lockOverride(id string) func() {
-	mu, _ := overrideLocks.LoadOrStore(id, &sync.Mutex{})
-	mu.(*sync.Mutex).Lock()
-	return mu.(*sync.Mutex).Unlock
-}
+func lockOverride(id string) func() { return overrideLocks.lock(id) }
 
 // clearOverride forgets the details and cover kept for a book. Edited chapters, kept in
 // the same file, stay: they have a reset of their own (PUT chapters with none).
@@ -494,7 +489,7 @@ func readCover(r io.Reader) ([]byte, error) {
 func newRequest(u string) (*http.Request, error) {
 	req, err := http.NewRequest("GET", u, nil)
 	if err == nil {
-		req.Header.Set("User-Agent", "kithara-server/"+serverVersion)
+		req.Header.Set("User-Agent", userAgent)
 	}
 	return req, err
 }
@@ -566,8 +561,8 @@ func saveCoverData(dataDir, id string, data []byte) error {
 	}
 	removeOverrideCovers(dataDir, id)
 	dst := overrideCoverPath(dataDir, id, ext)
-	if err := os.WriteFile(dst+".tmp", data, 0o644); err != nil {
+	return replaceFile(dst, "."+filepath.Base(dst)+".*.tmp", 0o644, func(w io.Writer) error {
+		_, err := w.Write(data)
 		return err
-	}
-	return os.Rename(dst+".tmp", dst)
+	})
 }

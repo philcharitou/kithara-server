@@ -43,6 +43,8 @@ function el(tag, attrs = {}, ...children) {
   return n;
 }
 const span = (cls, ...c) => el("span", { class: cls }, ...c);
+// field is a labelled form control: the label's text above its input.
+const field = (label, input, cls = "") => el("label", { class: ("field " + cls).trim() }, el("span", {}, label), input);
 
 // Material icons, drawn into inline SVG.
 const ICONS = {
@@ -310,8 +312,8 @@ function renderSignIn(message = "") {
       }
     },
   },
-    el("label", { class: "field" }, el("span", {}, "Username"), user),
-    el("label", { class: "field" }, el("span", {}, "Password"), pass),
+    field("Username", user),
+    field("Password", pass),
     el("label", { class: "check small" }, remember, "Keep me signed in on this browser"),
     err,
     submit,
@@ -437,6 +439,7 @@ async function signOut() {
 // endSession leaves everything of the signed-in user behind (the player, the
 // transcription poller, the selection, the token) and shows the sign-in page.
 function endSession(message = "") {
+  player.checking = null; // signed out: nothing to wait for, the player stops now
   stopPlayer();
   clearTimeout(txq.timer);
   txq.st = null;
@@ -921,6 +924,7 @@ function bulkBar(refill) {
       if (player.book?.id === b.id) { // or the player would save its own place over the mark
         if (finished) { player.done = true; player.audio.pause(); } else seekTo(0, false);
         player.savedMovedAt = player.movedAt;
+        player.chosenAt = Date.now();
       }
       const p = await api(`/api/progress/${encodeURIComponent(b.id)}`, { method: "PUT", body: { positionMs: finished ? b.durationMs : 0, updatedAt: Date.now(), finished } });
       state.progress.set(b.id, p);
@@ -1129,7 +1133,7 @@ function bookEditor(b) {
     await saveMetadata(b, body);
   } },
   FIELDS.map(([k, label]) => el("label", { class: "field" }, el("span", {}, label), inputs[k] = el("input", { type: k === "seriesIndex" ? "number" : "text", step: "any", value: initial[k] ?? "" }))),
-  el("label", { class: "field wide" }, el("span", {}, "Description"), desc),
+  field("Description", desc, "wide"),
   el("p", { class: "wide small muted" }, "Saved details are kept in the server's data folder and take priority over the files. Reset brings back what the library says."),
   el("div", { class: "row wide" },
     el("button", { class: "btn danger", type: "button", onclick: () => resetMetadata(b) }, "Reset to library"),
@@ -1401,7 +1405,7 @@ async function showPicker(box, path) {
     makeRow,
     here.docker ? el("p", { class: "small muted" }, "This server runs in Docker, so it sees only the folders mounted into it. A new library needs a folder that isn't inside another library: mount a folder that holds your library folders (say /books, with Audiobooks and Kids inside), then make or pick one here.") : null,
     el("p", { class: "small muted" }, here.audio ? `${plural(here.audio, "audio file")} directly in this folder. If this is one book, pick the folder above it.` : "Pick the folder that holds your audiobooks."),
-    el("label", { class: "field" }, el("span", {}, "Name"), name),
+    field("Name", name),
     el("div", { class: "row end" }, el("button", { class: "btn secondary", type: "button", onclick: () => dialog.close() }, "Cancel"), add)));
 }
 
@@ -1479,7 +1483,7 @@ function userSheet(u, libraries) {
       render();
     } catch (e) { toast(e.message); }
   } },
-  el("label", { class: "field" }, el("span", {}, "Username"), name),
+  field("Username", name),
   el("label", { class: "field" }, el("span", {}, editing ? "New password (signs out their devices)" : "Password (8 or more characters)"), pass),
   el("div", { class: "wide" }, el("div", { class: "small muted", style: "margin-bottom:6px" }, "Role"), roleBox),
   libsRow,
@@ -1518,7 +1522,8 @@ const player = {
   // took over, or its own save the server answered. A newer one on the server is another
   // device's listening since. (Server times, so a tab whose clock is off isn't fooled.)
   basis: 0,
-  checking: null, // a look at the server under way after resuming; saves wait for it
+  checking: null, // a look at the server after resuming (a promise): saves wait for it
+  chosenAt: 0, // when the listener last chose a place (a seek, a mark): theirs stands
   speed: 1,
   framing: false, // an animation-frame loop is running (playerFrame)
   // The bar and what is drawn in it.
@@ -1546,7 +1551,7 @@ function seekTo(ms, autoplay = !player.audio.paused, { restore = false } = {}) {
   if (!player.book) return;
   ms = Math.max(0, Math.min(ms, player.book.durationMs - 250));
   player.done = false;
-  if (!restore) player.movedAt = Date.now();
+  if (!restore) player.movedAt = player.chosenAt = Date.now();
   const i = fileAt(ms);
   const offset = (ms - player.files[i].start) / 1000;
   if (i !== player.index) {
@@ -1597,8 +1602,12 @@ async function saveProgress({ finished = false, keepalive = false } = {}) {
   const b = player.book;
   if (!b) return;
   // While resuming checks the server, the place here may be about to give way to another
-  // device's: saving it now would put that device back.
-  if (player.checking) return;
+  // device's: saving it first would put that device back. The save waits, then says what
+  // is right by then.
+  if (player.checking) {
+    await player.checking;
+    if (player.book !== b) return;
+  }
   finished = finished || player.done;
   if (finished) player.movedAt = Math.max(player.movedAt, 1);
   // Nothing moved since the last save (a paused tab hidden, a file that wouldn't play):
@@ -1606,7 +1615,7 @@ async function saveProgress({ finished = false, keepalive = false } = {}) {
   if (!player.movedAt || player.movedAt === player.savedMovedAt) return;
   const pos = finished ? b.durationMs : playerPosition();
   const sending = player.movedAt;
-  const body = { positionMs: pos, updatedAt: sending, finished };
+  const body = { positionMs: pos, updatedAt: sending, finished, sentAt: Date.now() }; // sentAt: see store.go
   const speed = player.speed || 1;
   if (speed !== 1) body.speed = speed;
   player.saveAt = Date.now();
@@ -1638,38 +1647,47 @@ function currentChapterAt(b, ms) {
 // (player.basis), playing carries on from there rather than from where this tab stopped,
 // which, once saved, would put the other device back.
 //
-// It plays at once (browsers let audio start only in the press itself), then looks, for
-// up to three seconds. Saves wait meanwhile, so a pause in that moment can't stamp the
-// place here as the newest.
+// It plays at once (browsers let audio start only in the press itself), then looks.
+// Saves wait for the answer (saveProgress); a place the listener chooses meanwhile
+// stands. A finished book plays again from the start, as its page's button does.
 async function resume() {
   const b = player.book;
   if (!b) return;
+  if (player.done) return seekTo(0, true);
   player.audio.play().catch(() => {});
-  const mine = player.checking = {};
-  try {
-    const fresh = (await Promise.race([api("/api/progress"),
-      new Promise((_, no) => setTimeout(() => no(new Error("slow")), 3000))])).progress.find((p) => p.bookId === b.id);
-    if (player.checking !== mine || player.book !== b || !fresh || fresh.updatedAt <= player.basis) return;
-    // Another device saved since this tab's place: its place wins.
-    player.basis = fresh.updatedAt;
-    player.savedMovedAt = player.movedAt; // what this tab played meanwhile is behind it
-    state.progress.set(b.id, fresh);
-    if (fresh.finished) {
-      player.done = true;
-      player.audio.pause();
-      toast("Finished on another device");
-    } else if (Math.abs(fresh.positionMs - playerPosition()) > 3000) {
-      seekTo(fresh.positionMs, !player.audio.paused, { restore: true });
-      toast("Carrying on from where another device got to");
-    }
-  } catch { /* carry on from here */ } finally {
-    if (player.checking === mine) player.checking = null;
-  }
+  if (player.checking) return;
+  const asked = Date.now();
+  player.checking = (async () => {
+    try {
+      const fresh = (await Promise.race([api("/api/progress"),
+        new Promise((_, no) => setTimeout(() => no(new Error("no answer")), 15000))])).progress.find((p) => p.bookId === b.id);
+      if (player.book !== b || !fresh || fresh.updatedAt <= player.basis) return;
+      player.basis = fresh.updatedAt;
+      state.progress.set(b.id, fresh);
+      if (player.chosenAt > asked) return; // the listener chose a place meanwhile
+      // Another device saved since this tab's place: its place wins over what this tab
+      // played in the meantime.
+      player.savedMovedAt = player.movedAt;
+      if (fresh.finished) {
+        player.done = true;
+        player.audio.pause();
+        toast("Finished on another device");
+      } else if (Math.abs(fresh.positionMs - playerPosition()) > 3000) {
+        seekTo(fresh.positionMs, !player.audio.paused, { restore: true });
+        toast("Carrying on from where another device got to");
+      }
+    } catch { /* no answer: carry on from here */ }
+  })();
+  await player.checking;
+  player.checking = null;
 }
 
-// stopPlayer stops and unloads the book; it answers once the place is saved.
-function stopPlayer() {
-  if (!player.book) return Promise.resolve();
+// stopPlayer stops and unloads the book; it answers once the place is saved. A look at
+// the server after resuming is waited for first, so the save says the right place.
+async function stopPlayer() {
+  if (!player.book) return;
+  if (player.checking) await player.checking;
+  if (!player.book) return;
   const saved = saveProgress();
   player.audio.pause();
   player.audio.removeAttribute("src");
@@ -1854,6 +1872,7 @@ async function setProgress(b, finished) {
   if (player.book?.id === b.id) {
     if (finished) { player.done = true; player.audio.pause(); } else seekTo(0, false);
     player.savedMovedAt = player.movedAt; // the mark below says it
+    player.chosenAt = Date.now();
   }
   try {
     const p = await api(`/api/progress/${encodeURIComponent(b.id)}`, { method: "PUT", body: { positionMs: finished ? b.durationMs : 0, updatedAt: Date.now(), finished } });
@@ -2033,9 +2052,9 @@ async function viewAccount() {
       pw.reset();
     } catch (e) { toast(e.status === 429 ? "Too many wrong passwords. Try again later." : e.message); }
   } },
-  el("label", { class: "field" }, el("span", {}, "Current password"), cur),
+  field("Current password", cur),
   el("label", { class: "field" }, el("span", {}, "New password (8 or more characters)"), nw),
-  el("label", { class: "field" }, el("span", {}, "New password again"), again),
+  field("New password again", again),
   el("div", { class: "wide row end" }, el("button", { class: "btn", type: "submit" }, "Change password")));
 
   const everywhere = el("button", { class: "btn danger", type: "button", onclick: async () => {
@@ -2126,8 +2145,8 @@ function uploadSheet(libName) {
   } }, icon("upload"), span("", "Upload"));
   openSheet("Upload audiobooks", [
     el("div", { class: "form" },
-      el("label", { class: "field" }, el("span", {}, "Library"), lib),
-      el("label", { class: "field" }, el("span", {}, "Into folder"), folder)),
+      field("Library", lib),
+      field("Into folder", folder)),
     drop, list,
     el("p", { class: "tiny muted" }, "Audio, cover pictures and metadata files (.opf, metadata.json, desc.txt) are accepted. Existing files are not overwritten. The library is rescanned when the upload is done."),
     el("div", { class: "row end" }, el("button", { class: "btn secondary", type: "button", onclick: () => dialog.close() }, "Close"), send),
@@ -2301,11 +2320,7 @@ async function viewSettings() {
   const dl = el("button", { class: "btn", type: "button", onclick: async () => {
     dl.disabled = true;
     try {
-      const res = await api("/api/backup", { raw: true });
-      if (!res.ok) throw new Error((await res.json()).error || res.statusText);
-      const url = URL.createObjectURL(await res.blob());
-      clickDownload(url, `kithara-backup-${new Date().toISOString().slice(0, 10)}.zip`);
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      await downloadBlob("/api/backup", `kithara-backup-${new Date().toISOString().slice(0, 10)}.zip`);
     } catch (e) { toast(e.message); }
     dl.disabled = false;
   } }, icon("download"), "Download backup");
@@ -2321,6 +2336,15 @@ async function viewSettings() {
       await backupsPanel()] }),
     widget("Notifications", { wide: true, body: await hooksPanel() }),
     widget("Plugins", { wide: true, body: await pluginsPanel() }));
+}
+
+// downloadBlob fetches a file with the token and hands it to the browser to save as name.
+async function downloadBlob(path, name) {
+  const res = await api(path, { raw: true });
+  if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || res.statusText);
+  const url = URL.createObjectURL(await res.blob());
+  clickDownload(url, name);
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
 // backupsPanel: daily backups, and the ones kept.
@@ -2341,7 +2365,7 @@ async function backupsPanel() {
   } },
   el("label", { class: "check wide small" }, daily, "Back up every day"),
   el("label", { class: "field" }, el("span", {}, "At (server time)"), hour),
-  el("label", { class: "field" }, el("span", {}, "Keep the newest"), keep),
+  field("Keep the newest", keep),
   el("label", { class: "field wide" }, el("span", {}, "In the folder (the server's own; empty for backups in the data folder)"), dir),
   el("div", { class: "wide row end" },
     el("button", { class: "btn secondary", type: "button", onclick: async (ev) => {
@@ -2350,13 +2374,7 @@ async function backupsPanel() {
     } }, icon("refresh"), "Back up now"),
     el("button", { class: "btn", type: "submit" }, "Save")));
   const download = async (name) => {
-    try {
-      const res = await api("/api/backups/" + encodeURIComponent(name), { raw: true });
-      if (!res.ok) throw new Error(res.statusText);
-      const url = URL.createObjectURL(await res.blob());
-      clickDownload(url, name);
-      setTimeout(() => URL.revokeObjectURL(url), 10000);
-    } catch (e) { toast(e.message); }
+    try { await downloadBlob("/api/backups/" + encodeURIComponent(name), name); } catch (e) { toast(e.message); }
   };
   return el("div", { class: "stack", style: "margin-top:14px" },
     save,
@@ -2395,9 +2413,9 @@ async function hooksPanel() {
       refreshMain(viewSettings);
     } catch (e) { toast(e.message); }
   } },
-  el("label", { class: "field wide" }, el("span", {}, "Address to send to"), url),
-  el("label", { class: "field" }, el("span", {}, "Name"), name),
-  el("label", { class: "field" }, el("span", {}, "Format"), format),
+  field("Address to send to", url, "wide"),
+  field("Name", name),
+  field("Format", format),
   el("div", { class: "wide chips-col" }, boxes.map(([id, b]) => el("label", { class: "check small" }, b, EVENT_NAMES[id]))),
   el("div", { class: "wide row end" }, el("button", { class: "btn", type: "submit" }, icon("add"), "Add")));
   return el("div", { class: "stack" },
@@ -2442,7 +2460,7 @@ async function pluginsPanel() {
     } catch (e) { toast(e.message); }
     if (btn) btn.disabled = false;
   } },
-  el("label", { class: "field" }, el("span", {}, "Plugin address"), url),
+  field("Plugin address", url),
   el("label", { class: "field" }, el("span", {}, "Secret (as set in the plugin)"), secret),
   el("div", { class: "wide row end" }, el("button", { class: "btn", type: "submit" }, icon("add"), "Add")));
   return el("div", { class: "stack" },
@@ -2470,7 +2488,7 @@ function pluginCard({ plugin: p, hasSecret, settings, savedSecrets }) {
     const read = () => f.type === "toggle" ? String(input.checked) : input.value;
     const label = f.type === "toggle"
       ? el("label", { class: "check wide small" }, input, f.title)
-      : el("label", { class: "field" }, el("span", {}, f.title), input);
+      : field(f.title, input);
     return { id: f.id, read, nodes: [label, f.hint ? el("p", { class: "wide tiny muted" }, f.hint) : null] };
   });
   const form = el("form", { class: "form", onsubmit: async (ev) => {
@@ -2487,11 +2505,11 @@ function pluginCard({ plugin: p, hasSecret, settings, savedSecrets }) {
     } catch (e) { toast(e.message); }
   } },
   el("label", { class: "check wide small" }, enabled, "On"),
-  search ? el("label", { class: "field" }, el("span", {}, "Who can search it"), search) : null,
-  download ? el("label", { class: "field" }, el("span", {}, "Who can bring books in from it"), download) : null,
+  search ? field("Who can search it", search) : null,
+  download ? field("Who can bring books in from it", download) : null,
   ...fields.flatMap((f) => f.nodes),
-  el("label", { class: "field" }, el("span", {}, "Address"), urlIn),
-  el("label", { class: "field" }, el("span", {}, "Secret"), secretIn),
+  field("Address", urlIn),
+  field("Secret", secretIn),
   el("label", { class: "check wide small" }, sendUser, "Tell the plugin who is asking (for a plugin that keeps an account per person)"),
   el("div", { class: "wide row end" }, el("button", { class: "btn", type: "submit" }, "Save")));
   const offers = [info.search ? `Search: ${info.search.name}` : null, info.downloads ? "Brings books in" : null].filter(Boolean).join(" · ");
@@ -2544,12 +2562,12 @@ async function oidcForm() {
       usernameClaim: claim.value, buttonText: button.value, autoCreate: auto.checked, matchByName: byName.checked });
   } },
   el("p", { class: "wide small" }, "Let people sign in with an identity provider as well as a password. Register Kithara with the provider as a web app using this redirect address: ", callback),
-  el("label", { class: "field" }, el("span", {}, "Issuer"), issuer),
-  el("label", { class: "field" }, el("span", {}, "This server's public address"), publicUrl),
-  el("label", { class: "field" }, el("span", {}, "Client ID"), clientId),
-  el("label", { class: "field" }, el("span", {}, "Client secret"), secret),
-  el("label", { class: "field" }, el("span", {}, "Claim holding the user name"), claim),
-  el("label", { class: "field" }, el("span", {}, "Button text"), button),
+  field("Issuer", issuer),
+  field("This server's public address", publicUrl),
+  field("Client ID", clientId),
+  field("Client secret", secret),
+  field("Claim holding the user name", claim),
+  field("Button text", button),
   el("label", { class: "check wide small" }, auto, "Make an account for someone the provider knows but this server doesn't (as a listener who sees every library)"),
   el("label", { class: "check wide small" }, byName, "Link listener accounts by user name the first time their owner signs in (never admins)"),
   el("p", { class: "wide tiny muted" }, "Existing accounts are linked by their owners, from their Account page. Once linked, people are matched by the provider's own id for them, even if their name changes there. Only link by name if nobody can choose their own user name at the provider."),
@@ -2818,8 +2836,8 @@ function transcriptionSettings() {
         refresh();
       } catch (e) { toast(e.message); }
     } },
-    el("label", { class: "field" }, el("span", {}, "Model"), model),
-    el("label", { class: "field" }, el("span", {}, "Processor threads"), threads),
+    field("Model", model),
+    field("Processor threads", threads),
     el("label", { class: "field" }, el("span", {}, "Language (a code such as de, or auto)"), lang),
     el("label", { class: "check wide small" }, auto, "Transcribe new books automatically, as they're added (uploaded, copied in and rescanned, or in a new library)"),
     autoRow,
@@ -3216,8 +3234,8 @@ function listSheet(kind, l = null) {
       done();
     } catch (e) { toast(e.message); }
   } },
-  el("label", { class: "field wide" }, el("span", {}, "Name"), name),
-  el("label", { class: "field wide" }, el("span", {}, "Description"), desc),
+  field("Name", name, "wide"),
+  field("Description", desc, "wide"),
   l ? el("div", { class: "wide" }, ids.length ? rows : emptyNote("Add books from their pages: “Add to a list”.")) : null,
   el("div", { class: "wide row end" },
     l ? el("button", { class: "btn ghost", type: "button", onclick: async () => {

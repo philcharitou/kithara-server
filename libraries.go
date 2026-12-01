@@ -235,7 +235,7 @@ func (s *server) removeLibraryHandler(w http.ResponseWriter, r *http.Request, us
 	case errors.Is(err, errLibraryFixed):
 		writeError(w, http.StatusConflict, err.Error())
 	case err != nil && !errors.As(err, new(scanError)):
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 	default:
 		w.WriteHeader(http.StatusNoContent)
 	}

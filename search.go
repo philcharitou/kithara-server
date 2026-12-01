@@ -233,7 +233,7 @@ func (s *server) searchCover(w http.ResponseWriter, r *http.Request, user, token
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	f, err := os.Open(path)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	defer f.Close()
@@ -251,7 +251,7 @@ func fetchCover(ctx context.Context, pluginURL, raw, path string) error {
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "kithara-server/"+serverVersion)
+	req.Header.Set("User-Agent", userAgent)
 	res, err := coverClient(ctx, pluginURL).Do(req)
 	if err != nil {
 		return err
@@ -273,21 +273,7 @@ func fetchCover(ctx context.Context, pluginURL, raw, path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".cover-*")
-	if err != nil {
-		return err
-	}
-	_, err = tmp.Write(data)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), path)
-	}
-	if err != nil {
-		os.Remove(tmp.Name())
-	}
-	return err
+	return writeAtomic(path, data)
 }
 
 // trimCoverCache lets covers nobody has looked at for a month go.

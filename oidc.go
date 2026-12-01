@@ -125,10 +125,8 @@ type oidcBox struct {
 func (s *server) loadOIDC() {
 	b := &oidcBox{path: filepath.Join(s.store.dir, "oidc.json"), pending: map[string]oidcPending{}, codes: map[string]oidcCode{},
 		links: map[string]oidcLink{}, starts: newLoginLimiter(30, 10*time.Minute),
-		client: &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
-	if err := readJSON(b.path, &b.cfg); err != nil {
-		log.Printf("oidc.json: %v", err)
-	}
+		client: &http.Client{Timeout: 15 * time.Second, CheckRedirect: noRedirects}}
+	loadJSON(b.path, &b.cfg)
 	s.oidc = b
 }
 
@@ -187,7 +185,7 @@ func (s *server) putOIDCSettings(w http.ResponseWriter, r *http.Request, user, t
 	}
 	b.mu.Unlock()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	s.oidcSettings(w, r, user, token)
@@ -408,7 +406,7 @@ func (s *server) oidcExchange(w http.ResponseWriter, r *http.Request) {
 	}
 	token, err := s.store.issueToken(c.user, device)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	writeJSONResponse(w, 200, map[string]string{"token": token, "user": c.user, "role": s.acct(c.user).Role})
@@ -796,7 +794,7 @@ func (s *server) oidcUnlink(w http.ResponseWriter, r *http.Request, user, token 
 	}
 	st.mu.Unlock()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

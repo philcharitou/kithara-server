@@ -160,12 +160,8 @@ type transcriber struct {
 
 func newTranscriber(s *server) *transcriber {
 	t := &transcriber{s: s, dir: s.store.dir, wake: make(chan struct{}, 1), downloads: map[string]*modelDownload{}}
-	if err := readJSON(filepath.Join(t.dir, "transcription.json"), &t.cfg); err != nil {
-		log.Printf("transcription.json: %v", err)
-	}
-	if err := readJSON(filepath.Join(t.dir, "transcribe-queue.json"), &t.queue); err != nil {
-		log.Printf("transcribe-queue.json: %v", err)
-	}
+	loadJSON(filepath.Join(t.dir, "transcription.json"), &t.cfg)
+	loadJSON(filepath.Join(t.dir, "transcribe-queue.json"), &t.queue)
 	if len(t.queue) > 0 {
 		t.start()
 	}
@@ -176,10 +172,7 @@ func (t *transcriber) start() { t.once.Do(func() { go t.run() }) }
 
 func (t *transcriber) poke() {
 	t.start()
-	select {
-	case t.wake <- struct{}{}:
-	default:
-	}
+	nudge(t.wake)
 }
 
 func (t *transcriber) settings() TranscribeSettings {
@@ -957,7 +950,7 @@ func (s *server) putTranscribeSettings(w http.ResponseWriter, r *http.Request, u
 	}
 	t.mu.Unlock()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	t.poke()
@@ -986,7 +979,7 @@ func (s *server) deleteModel(w http.ResponseWriter, r *http.Request, user, token
 		return
 	}
 	if err := os.Remove(s.trans.modelPath(m.File)); err != nil && !os.IsNotExist(err) {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

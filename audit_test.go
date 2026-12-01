@@ -235,7 +235,9 @@ func TestPlaylistKeepsHiddenBooks(t *testing.T) {
 	var pl BookList
 	json.Unmarshal(body, &pl)
 	st.setLibraries("kid", []string{"kids"}) // Audiobooks taken away for a while
-	_, body = call(t, ts, "PATCH", "/api/playlists/"+pl.ID, kid, map[string]any{"bookIds": []string{gruffalo.ID}})
+	if res, _ := call(t, ts, "PATCH", "/api/playlists/"+pl.ID, kid, map[string]any{"bookIds": []string{gruffalo.ID}}); res.StatusCode != 200 {
+		t.Fatalf("saving the playlist: %d", res.StatusCode)
+	}
 	st.setLibraries("kid", nil)
 	_, body = call(t, ts, "GET", "/api/playlists", kid, nil)
 	var lists struct{ Playlists []BookList }

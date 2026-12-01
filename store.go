@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -28,6 +29,10 @@ type Progress struct {
 	// book was first started, and when it was last finished.
 	StartedAt  int64 `json:"startedAt,omitempty"`
 	FinishedAt int64 `json:"finishedAt,omitempty"`
+
+	// The device's clock when it sent the record (not stored): the server takes the
+	// difference from its own off updatedAt, so every stored time is on one clock.
+	SentAt int64 `json:"sentAt,omitempty"`
 }
 
 type Bookmark struct {
@@ -38,16 +43,16 @@ type Bookmark struct {
 	CreatedAt  int64  `json:"createdAt"`
 }
 
-// What is kept on disk, all under the data directory:
+// The accounts and each user's own files, under the data directory:
 //
-//	users.json               name -> password hash
+//	users.json               name -> password hash, role, libraries, linked sign-in
 //	tokens.json              token -> {user, device, createdAt}
-//	users/<name>/progress.json
-//	users/<name>/bookmarks.json
-//	users/<name>/sessions.json   listening sessions, worked out from progress
+//	users/<name>/progress.json, bookmarks.json, sessions.json, playlists.json
 //
-// Every write goes to a temp file and is renamed into place, so a crash mid-write
-// leaves the previous file intact.
+// (Each feature keeps its own settings file beside them: settings.json, libraries.json,
+// ids-*.json, collections.json, hooks.json, plugins.json, downloads.json, backups.json,
+// oidc.json, transcription.json; the README lists them.) Every write goes to a temp file
+// and is renamed into place, so a crash mid-write leaves the previous file intact.
 type store struct {
 	dir    string
 	mu     sync.Mutex
@@ -60,15 +65,36 @@ type store struct {
 
 	// One lock per user for their own files (progress, bookmarks, sessions), so one
 	// user's file work never holds up anyone else's requests.
-	userLocks sync.Map // name -> *sync.Mutex
+	userLocks keyedLocks
 }
 
 // lockUser locks a user's own files and returns the unlock.
-func (s *store) lockUser(name string) func() {
-	m, _ := s.userLocks.LoadOrStore(name, &sync.Mutex{})
+func (s *store) lockUser(name string) func() { return s.userLocks.lock(name) }
+
+// keyedLocks is a lock per key (a user, a book), made on first use.
+type keyedLocks struct{ m sync.Map }
+
+func (k *keyedLocks) lock(key string) func() {
+	m, _ := k.m.LoadOrStore(key, &sync.Mutex{})
 	mu := m.(*sync.Mutex)
 	mu.Lock()
 	return mu.Unlock
+}
+
+// nudge wakes a worker waiting on ch, if it isn't awake already; it never blocks.
+func nudge(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+// loadJSON reads a settings file at start-up; trouble is logged, and v keeps its zero
+// value (or defaults set before).
+func loadJSON(path string, v any) {
+	if err := readJSON(path, v); err != nil {
+		log.Printf("%s: %v", filepath.Base(path), err)
+	}
 }
 
 type fileStamp struct {
@@ -329,7 +355,7 @@ func writeJSON(path string, v any) error {
 }
 
 // writeJSONCompact is writeJSON without the indentation, for the large files only the
-// server reads (the probe cache, listening sessions).
+// server reads (the probe cache, sessions, transcripts, queues).
 func writeJSONCompact(path string, v any) error {
 	return writeJSONFile(path, v, "")
 }
@@ -347,18 +373,31 @@ func writeJSONFile(path string, v any, indent string) error {
 	return writeAtomic(path, buf.Bytes())
 }
 
-// writeAtomic writes to a temporary file of its own, flushes it to the disk and
-// renames it into place, so a crash or a power cut leaves the previous file intact and
-// two writers never share a half-written one.
+// writeAtomic writes data to path through replaceFile, readable by the server alone.
 func writeAtomic(path string, data []byte) error {
+	return replaceFile(path, filepath.Base(path)+".*.tmp", 0o600, func(w io.Writer) error {
+		_, err := w.Write(data)
+		return err
+	})
+}
+
+// replaceFile has fill write a temporary file of its own (named by pattern, beside path),
+// flushes it to the disk and renames it into place: a crash or a power cut leaves the
+// previous file intact, and two writers never share a half-written one.
+func replaceFile(path, pattern string, perm os.FileMode, fill func(io.Writer) error) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	f, err := os.CreateTemp(filepath.Dir(path), pattern)
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(data)
+	if perm != 0o600 { // CreateTemp's own
+		err = f.Chmod(perm)
+	}
+	if err == nil {
+		err = fill(f)
+	}
 	if err == nil {
 		err = f.Sync()
 	}

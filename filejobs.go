@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -84,10 +83,7 @@ func (f *fileJobs) add(j fileJob) error {
 		return errors.New("that book already has a file job waiting")
 	}
 	f.queue = append(f.queue, j)
-	select {
-	case f.wake <- struct{}{}:
-	default:
-	}
+	nudge(f.wake)
 	return nil
 }
 
@@ -320,8 +316,6 @@ func probeStream(path string) (audioStream, error) {
 	return r.Streams[0], nil
 }
 
-var unsafeName = regexp.MustCompile(`[\\/:*?"<>|\x00-\x1f]+`)
-
 func (s *server) mergeBook(b *Book, deleteOriginals bool, progress func(float64)) (string, error) {
 	if len(b.Files) < 2 {
 		return "", errors.New("it is one file already")
@@ -385,11 +379,7 @@ func (s *server) mergeBook(b *Book, deleteOriginals bool, progress func(float64)
 		os.Remove(out)
 		return "", err
 	}
-	name := strings.Trim(unsafeName.ReplaceAllString(b.Title, " "), " .") // a leading dot would hide it
-	if name == "" {
-		name = "Book"
-	}
-	final, moved, err := s.swapInMerged(b, out, clip(name, 120))
+	final, moved, err := s.swapInMerged(b, out, folderName(b.Title, "Book"))
 	if err != nil {
 		return "", err
 	}

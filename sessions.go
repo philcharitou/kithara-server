@@ -118,8 +118,6 @@ const (
 	reportClockSlack = 10 * 60 * 1000
 )
 
-var clientSessionID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-
 // extBookID is a book in a folder on the phone rather than on this server: "ext_" and
 // the first 12 bytes of SHA-256 of "title|author" (each lower-cased, letters and digits
 // only) in hex, so every device's copy of the book has the same id. Devices report their
@@ -131,7 +129,7 @@ const maxExtName = 200 // characters of a reported title or author
 // checkReported says what is wrong with a reported session, if anything.
 func checkReported(ls ListeningSession, now int64) string {
 	switch {
-	case !clientSessionID.MatchString(ls.ID):
+	case !validID(ls.ID):
 		return "an id is 1 to 64 letters, digits, - or _"
 	case ls.StartedAt <= 0 || ls.EndedAt < ls.StartedAt || ls.EndedAt-ls.StartedAt > maxReportedMs:
 		return "a session ends after it starts and lasts at most a day"

@@ -55,7 +55,7 @@ func (s *server) revokeDevice(w http.ResponseWriter, r *http.Request, user, toke
 	}
 	n, err := s.store.revokeDevices(who, r.PathValue("id"))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		serverError(w, err)
 		return
 	}
 	if n == 0 {
@@ -252,10 +252,11 @@ func contentDisposition(name string) string {
 		}
 		return r
 	}, name)
-	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, plain, urlPathEscape(name))
+	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, plain, rfc5987Escape(name))
 }
 
-func urlPathEscape(s string) string {
+// rfc5987Escape percent-encodes all but the characters RFC 5987 lets stand, for filename*.
+func rfc5987Escape(s string) string {
 	var b strings.Builder
 	for _, c := range []byte(s) {
 		if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.IndexByte("-._~", c) >= 0 {
