@@ -110,10 +110,10 @@ class Plugin(BaseHTTPRequestHandler):
         if self.path == "/kithara/plugin":
             return self.reply(200, INFO)
         if self.path.startswith("/kithara/downloads/"):
-            with lock:
+            with lock:  # copied under the lock: the download's thread changes it
                 status = downloads.get(self.path.rsplit("/", 1)[1])
-            if status:
-                status = {k: v for k, v in status.items() if k != "stop"}
+                if status:
+                    status = {k: v for k, v in list(status.items()) if k != "stop"}
             return self.reply(200, status or {"state": "FAILED", "error": "unknown download (the plugin may have restarted)"})
         self.reply(404, {"error": "not found"})
 

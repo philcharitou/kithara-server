@@ -478,7 +478,9 @@ func matchCmd(args []string) {
 }
 
 func promptPassword() string {
-	fmt.Fprint(os.Stderr, "password: ")
+	if fi, err := os.Stdin.Stat(); err == nil && fi.Mode()&os.ModeCharDevice != 0 {
+		fmt.Fprint(os.Stderr, "password: ") // at a terminal; not when it comes through a pipe
+	}
 	// No terminal echo control in the standard library without x/term; read a line.
 	r := bufio.NewReader(os.Stdin)
 	line, _ := r.ReadString('\n')

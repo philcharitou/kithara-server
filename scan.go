@@ -201,11 +201,14 @@ func (l *library) newRoot(sp libSpec, first bool) *libRoot {
 	case fileExists(older):
 		_ = readJSON(older, &r.ids)
 		r.idsDirty = len(r.ids) > 0 // written to the new name on the first scan
-	case first:
+	case first && fileExists(filepath.Join(l.dataDir, "ids.json")):
 		_ = readJSON(filepath.Join(l.dataDir, "ids.json"), &r.ids)
 		r.idsDirty = len(r.ids) > 0
+	default:
+		// No records of its own anywhere (not merely unreadable): it may take over those
+		// of a library it replaces (adoptIds).
+		r.idsNew = true
 	}
-	r.idsNew = len(r.ids) == 0
 	for rel, id := range r.ids {
 		if !validID(id) {
 			delete(r.ids, rel)
@@ -235,14 +238,16 @@ func (l *library) adoptIds(r *libRoot, dirs []bookDir, loose []string) {
 	if len(rels) == 0 {
 		return
 	}
-	inUse := map[string]bool{r.idsPath: true}
+	// Not the records of a library loaded now, under either of its names, nor ids.json,
+	// which the first library takes over: their ids are in use.
+	inUse := map[string]bool{r.idsPath: true, filepath.Join(l.dataDir, "ids.json"): true}
 	l.mu.RLock()
 	for _, o := range l.roots {
 		inUse[o.idsPath] = true
+		inUse[filepath.Join(l.dataDir, "ids-"+slug(o.name)+".json")] = true
 	}
 	l.mu.RUnlock()
 	candidates, _ := filepath.Glob(filepath.Join(l.dataDir, "ids-*.json"))
-	candidates = append(candidates, filepath.Join(l.dataDir, "ids.json"))
 	best, bestHits := "", 0
 	var bestIDs map[string]string
 	for _, c := range candidates {

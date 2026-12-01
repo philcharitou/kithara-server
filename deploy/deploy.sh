@@ -125,21 +125,33 @@ fi
 # ---------------------------------------------------------------- files
 say "Setting up $DIR"
 mkdir -p "$DIR/books/Audiobooks"
-# A file the script put there and nobody changed since (it keeps a copy, .<name>.shipped)
-# is brought up to date; one changed by hand (a plugin added to the compose file, say) is
-# kept, and the newer one put beside it as .new to compare.
+# A file the script put there and nobody changed since is brought up to date: it matches
+# the copy kept beside it (.<name>.shipped), or, from an older version of this script that
+# kept none, one of the versions ever shipped (their fingerprints, from the repository's
+# history). One changed by hand (a plugin added to the compose file, say) is kept, and the
+# newer one put beside it as .new to compare.
+SHIPPED_SUMS="3d74e23cd4a53ad670c70b4856d249046884a8670a1f34e57c5fe4269fbc21b5
+c2400daae0dfd33b1083db13823c758c40f3685a0d0f94984de9959f0ad79899
+dd48f274f8745bde3793b0d9afde85b1a486043636e4eb1e742a1e6f04278672
+14c18cd21762ababb4183764cd0e91524c782c0a895838828a9ac40881ad37dc"
+shipped_once() { printf '%s\n' "$SHIPPED_SUMS" | grep -qx "$(sha256sum < "$1" | cut -c1-64)"; }
+CADDYFILE_CHANGED=""
 for f in docker-compose.yml Caddyfile .env.example; do
   fresh="$DIR/$f.new" shipped="$DIR/.$f.shipped"
+  [ "$f" = .env.example ] && shipped="/dev/null" # only an example: always the newest
   if [ -f "$HERE/$f" ] && [ "$HERE" != "$DIR" ]; then
     cp "$HERE/$f" "$fresh"
   else
     curl -fsSL "https://raw.githubusercontent.com/philcharitou/kithara-server/${REF}/deploy/$f" -o "$fresh" ||
       { rm -f "$fresh"; [ -f "$DIR/$f" ] || die "Could not download $f."; continue; }
   fi
-  if [ ! -f "$DIR/$f" ] || [ "$f" = .env.example ] || { [ -f "$shipped" ] && cmp -s "$shipped" "$DIR/$f"; }; then
-    cp "$fresh" "$shipped" && mv "$fresh" "$DIR/$f"
-  elif cmp -s "$fresh" "$DIR/$f"; then
-    cp "$fresh" "$shipped" && rm -f "$fresh"
+  if cmp -s "$fresh" "$DIR/$f" 2>/dev/null; then
+    [ "$shipped" = /dev/null ] || cp "$fresh" "$shipped"
+    rm -f "$fresh"
+  elif [ ! -f "$DIR/$f" ] || [ "$f" = .env.example ] || { [ -f "$shipped" ] && cmp -s "$shipped" "$DIR/$f"; } || shipped_once "$DIR/$f"; then
+    [ "$shipped" = /dev/null ] || cp "$fresh" "$shipped"
+    [ "$f" = Caddyfile ] && [ -f "$DIR/$f" ] && CADDYFILE_CHANGED=1
+    mv "$fresh" "$DIR/$f"
   else
     echo "Keeping your $DIR/$f, changed by hand; this version's is beside it as $f.new, to compare."
   fi
@@ -207,7 +219,8 @@ VOLUME="${PROJECT}_kithara-data"
 
 # ---------------------------------------------------------------- restore
 if [ -n "$RESTORE" ]; then
-  docker volume create "$VOLUME" >/dev/null
+  # With Compose's own labels, so it takes the volume as its own without a warning.
+  docker volume create --label "com.docker.compose.project=$PROJECT" --label com.docker.compose.volume=kithara-data "$VOLUME" >/dev/null
   if docker run --rm -v "$VOLUME":/data alpine test -f /data/users.json; then
     die "This server already has accounts; not restoring over them."
   fi
@@ -222,6 +235,11 @@ fi
 if [ "$MODE" = home ]; then say "Starting kithara-server"; else say "Starting kithara-server and Caddy"; fi
 docker compose pull -q
 docker compose up -d --remove-orphans
+# A changed Caddyfile reaches a Caddy already running only through a restart (it is
+# mounted as a file, and the new one is another file).
+if [ "$MODE" = public ] && [ -n "$CADDYFILE_CHANGED" ]; then
+  docker compose restart caddy >/dev/null 2>&1 || true
+fi
 # Moved home from the internet: Caddy is no longer wanted. Moved onto the internet from
 # home: Tailscale no longer serves it.
 [ "$MODE" = public ] || docker compose --profile public rm -sf caddy >/dev/null 2>&1 || true
@@ -256,11 +274,11 @@ if ! docker compose exec -T kithara test -f /data/users.json 2>/dev/null; then
     if [ -n "$PW" ] && printf '%s\n' "$PW" | docker compose exec -T kithara kithara-server user add "$ADMIN"; then
       :
     else
-      echo "No account made; make it with:  cd $DIR && docker compose exec kithara kithara-server user add NAME"
+      echo "No account made; make it with:  cd \"$DIR\" && docker compose exec kithara kithara-server user add NAME"
     fi
     unset PW
   else
-    echo "Make the first account with:  cd $DIR && docker compose exec kithara kithara-server user add NAME"
+    echo "Make the first account with:  cd \"$DIR\" && docker compose exec kithara kithara-server user add NAME"
   fi
 fi
 
@@ -273,12 +291,13 @@ fi
 # ran sudo (a machine at home), by way of their home folder.
 WHO="${SUDO_USER:-root}"
 [ "$MODE" = public ] && WHO=root
+# Paths in quotes, so commands copied from here work when they have spaces in them.
 if [ "$WHO" = root ]; then
   TO="${DIR}/books/"
-  AFTER="ssh root@${IP} chown -R 1000:1000 ${DIR}/books"
+  AFTER="ssh root@${IP} 'chown -R 1000:1000 \"${DIR}/books\"'"
 else
   TO="~/books/"
-  AFTER="then on this machine:  sudo cp -a ~/books/. ${DIR}/books/ && sudo chown -R 1000:1000 ${DIR}/books"
+  AFTER="then on this machine:  sudo cp -a ~/books/. \"${DIR}/books/\" && sudo chown -R 1000:1000 \"${DIR}/books\""
 fi
 say "Done"
 cat <<EOF
@@ -295,13 +314,13 @@ cat <<EOF
 
   Copy your books in: the folders that hold your libraries (Audiobooks, Kids…) go into
   ${DIR}/books, hidden .kithara-id files included (they keep each book the same book):
-    rsync -avP /path/to/books/ ${WHO}@${IP}:${TO}        (Linux, macOS)
-    scp -r "C:\path\to\books\Audiobooks" ${WHO}@${IP}:${TO}   (Windows)
+    rsync -avPs /path/to/books/ "${WHO}@${IP}:${TO}"        (Linux, macOS)
+    scp -r "C:\path\to\books\Audiobooks" "${WHO}@${IP}:${TO}"   (Windows)
     ${AFTER}
   then press Rescan on the web page.
 
-  Updates:   cd ${DIR} && docker compose pull && docker compose up -d
-  Logs:      cd ${DIR} && docker compose logs -f kithara
-  Settings:  ${DIR}/.env   Books: ${DIR}/books   Data: the ${VOLUME} volume
+  Updates:   cd "${DIR}" && docker compose pull && docker compose up -d
+  Logs:      cd "${DIR}" && docker compose logs -f kithara
+  Settings:  "${DIR}/.env"   Books: "${DIR}/books"   Data: the ${VOLUME} volume
   Turn on daily backups under Settings → Backups, and keep a copy off this server.
 EOF

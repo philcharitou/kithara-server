@@ -924,6 +924,7 @@ function bulkBar(refill) {
       }
       const p = await api(`/api/progress/${encodeURIComponent(b.id)}`, { method: "PUT", body: { positionMs: finished ? b.durationMs : 0, updatedAt: Date.now(), finished } });
       state.progress.set(b.id, p);
+      if (player.book?.id === b.id) player.basis = Math.max(player.basis, p.updatedAt || 0);
     }
     toast(finished ? `Marked ${plural(books.length, "book")} finished` : `${plural(books.length, "book")} back to the start`);
     refill();
@@ -1512,7 +1513,12 @@ const player = {
   // with, so a paused or stale tab never outranks a phone that listened on since. 0:
   // nothing moved since this book was loaded (or the file wouldn't play), nothing to save.
   movedAt: 0,
-  savedMovedAt: 0, // the movedAt of the last save sent
+  savedMovedAt: 0, // the movedAt of the last save the server answered
+  // The updatedAt of the server's record this tab's place stands on: the one it loaded or
+  // took over, or its own save the server answered. A newer one on the server is another
+  // device's listening since. (Server times, so a tab whose clock is off isn't fooled.)
+  basis: 0,
+  checking: null, // a look at the server under way after resuming; saves wait for it
   speed: 1,
   framing: false, // an animation-frame loop is running (playerFrame)
   // The bar and what is drawn in it.
@@ -1560,6 +1566,7 @@ async function playBook(id, atMs, { keepSheet = false } = {}) {
   if (!b) return;
   try {
     if (player.book && player.book.id !== id) await saveProgress();
+    player.checking = null;
     // Where the book is now, from the server: this tab's copy may be hours old, and a
     // phone may have listened on since.
     if (atMs === undefined) {
@@ -1575,11 +1582,12 @@ async function playBook(id, atMs, { keepSheet = false } = {}) {
     player.index = -1;
     player.movedAt = player.savedMovedAt = 0;
     const p = progressOf(b);
+    player.basis = state.progress.get(id)?.updatedAt || 0;
     const from = atMs ?? (p && !p.finished ? p.positionMs : 0);
     setSpeed(Number(state.prefs.speed || 1));
-    // Not yet a move: only playing makes one (timeupdate). A file that won't play then
-    // saves nothing, rather than its start (or "not finished") over the real place.
-    seekTo(from, true, { restore: true });
+    // Putting back the saved place is no move (a file that won't play then saves nothing
+    // over it); a place chosen ("from here", "again") is one, saved even before it plays.
+    seekTo(from, true, { restore: atMs === undefined });
     mediaSession();
     if (!keepSheet && dialog.open) dialog.close();
   } catch (e) { toast(e.message); }
@@ -1588,6 +1596,9 @@ async function playBook(id, atMs, { keepSheet = false } = {}) {
 async function saveProgress({ finished = false, keepalive = false } = {}) {
   const b = player.book;
   if (!b) return;
+  // While resuming checks the server, the place here may be about to give way to another
+  // device's: saving it now would put that device back.
+  if (player.checking) return;
   finished = finished || player.done;
   if (finished) player.movedAt = Math.max(player.movedAt, 1);
   // Nothing moved since the last save (a paused tab hidden, a file that wouldn't play):
@@ -1608,8 +1619,12 @@ async function saveProgress({ finished = false, keepalive = false } = {}) {
     // Only a save the server answered counts as sent: after a failure (the server
     // restarting, no network) the next pause, hide or close sends it again.
     if (res.ok || res.status === 409) {
-      if (player.book === b) player.savedMovedAt = Math.max(player.savedMovedAt, sending);
-      state.progress.set(b.id, await res.json());
+      const stored = await res.json();
+      if (player.book === b) {
+        player.savedMovedAt = Math.max(player.savedMovedAt, sending);
+        player.basis = Math.max(player.basis, stored.updatedAt || 0); // ours, or the newer one that won
+      }
+      state.progress.set(b.id, stored);
     }
   } catch { /* sent again on the next pause, hide or close */ }
 }
@@ -1619,22 +1634,37 @@ function currentChapterAt(b, ms) {
 }
 
 // resume carries on after a pause. Another device may have listened on meanwhile: when
-// the server's record of this book is newer than anything this tab did, playing starts
-// from there rather than from where this tab stopped (and wouldn't, once saved, put the
-// other device back).
+// the server's record of this book is newer than the one this tab's place stands on
+// (player.basis), playing carries on from there rather than from where this tab stopped,
+// which, once saved, would put the other device back.
+//
+// It plays at once (browsers let audio start only in the press itself), then looks, for
+// up to three seconds. Saves wait meanwhile, so a pause in that moment can't stamp the
+// place here as the newest.
 async function resume() {
   const b = player.book;
   if (!b) return;
+  player.audio.play().catch(() => {});
+  const mine = player.checking = {};
   try {
-    const fresh = (await api("/api/progress")).progress.find((p) => p.bookId === b.id);
-    if (fresh && player.book === b && player.audio.paused && !fresh.finished &&
-        fresh.updatedAt > Math.max(player.movedAt, player.savedMovedAt)) {
-      state.progress.set(b.id, fresh);
-      seekTo(fresh.positionMs, false, { restore: true });
+    const fresh = (await Promise.race([api("/api/progress"),
+      new Promise((_, no) => setTimeout(() => no(new Error("slow")), 3000))])).progress.find((p) => p.bookId === b.id);
+    if (player.checking !== mine || player.book !== b || !fresh || fresh.updatedAt <= player.basis) return;
+    // Another device saved since this tab's place: its place wins.
+    player.basis = fresh.updatedAt;
+    player.savedMovedAt = player.movedAt; // what this tab played meanwhile is behind it
+    state.progress.set(b.id, fresh);
+    if (fresh.finished) {
+      player.done = true;
+      player.audio.pause();
+      toast("Finished on another device");
+    } else if (Math.abs(fresh.positionMs - playerPosition()) > 3000) {
+      seekTo(fresh.positionMs, !player.audio.paused, { restore: true });
       toast("Carrying on from where another device got to");
     }
-  } catch { /* play from here */ }
-  if (player.book === b) player.audio.play().catch(() => {});
+  } catch { /* carry on from here */ } finally {
+    if (player.checking === mine) player.checking = null;
+  }
 }
 
 // stopPlayer stops and unloads the book; it answers once the place is saved.
@@ -1828,6 +1858,7 @@ async function setProgress(b, finished) {
   try {
     const p = await api(`/api/progress/${encodeURIComponent(b.id)}`, { method: "PUT", body: { positionMs: finished ? b.durationMs : 0, updatedAt: Date.now(), finished } });
     state.progress.set(b.id, p);
+    if (player.book?.id === b.id) player.basis = Math.max(player.basis, p.updatedAt || 0);
     toast(finished ? "Marked finished" : "Back to the start");
     openBook(b.id);
     if (state.view === "library" || state.view === "dashboard") refreshMain(state.view === "library" ? viewLibrary : viewDashboard);

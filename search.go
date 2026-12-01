@@ -183,11 +183,7 @@ func coverClient(ctx context.Context, pluginURL string) *http.Client {
 		}
 		if ips, err := net.DefaultResolver.LookupIPAddr(ctx, u.Hostname()); err == nil {
 			for _, ip := range ips {
-				// Its own port, and the web's: a plugin's covers may be sent on from
-				// http to https on the same host.
-				for _, p := range []string{port, "80", "443"} {
-					allowed[ip.IP.String()+"|"+p] = true
-				}
+				allowed[ip.IP.String()+"|"+port] = true // its own port only: not the machine's other services
 			}
 		}
 	}
