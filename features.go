@@ -152,7 +152,16 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request, user, token stri
 		writeError(w, http.StatusBadRequest, "that path is not allowed")
 		return
 	}
-	if _, err := os.Stat(dst); err == nil && r.URL.Query().Get("overwrite") != "1" {
+	if fi, err := os.Stat(dst); err == nil && r.URL.Query().Get("overwrite") != "1" {
+		// 409 says "already sent": an upload resumed after a break skips the file. A file
+		// of another size under that name is a different file (two parts both called
+		// 01.mp3, from Disc 1 and Disc 2), and skipping it would lose audio quietly.
+		if r.ContentLength >= 0 && fi.Size() != r.ContentLength {
+			writeError(w, http.StatusUnprocessableEntity, fmt.Sprintf(
+				"a different file called %s is already there (%d bytes, this one is %d): give it another name, or replace it with ?overwrite=1",
+				path.Base(rel), fi.Size(), r.ContentLength))
+			return
+		}
 		writeError(w, http.StatusConflict, "a file with that name is already there")
 		return
 	}

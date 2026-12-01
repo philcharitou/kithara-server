@@ -118,6 +118,11 @@ func TestUpload(t *testing.T) {
 	if c := up(admin, "Dr Seuss/Green Eggs/green.m4b", audio); c != 409 {
 		t.Fatalf("a second upload of the same file gave %d", c)
 	}
+	// Another file under the same name (Disc 2's 01.mp3 after Disc 1's) is refused, not
+	// taken for one already sent.
+	if c := up(admin, "Dr Seuss/Green Eggs/green.m4b", audio[:len(audio)/2]); c != 422 {
+		t.Fatalf("a different file under the same name gave %d", c)
+	}
 	if c := up(admin, "Dr Seuss/Green Eggs/cover.jpg", []byte("\xff\xd8\xff\xd9")); c != 201 {
 		t.Fatalf("cover upload gave %d", c)
 	}

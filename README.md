@@ -520,8 +520,8 @@ Everything the app talks is in the protocol document. Server specifics:
 - `PUT /api/me/password` with `current` and `new` changes your own password; every other
   device is signed out, and the response carries a fresh `token` for this one.
 - **Admin:** `PUT /api/libraries/{name}/files?path=Author/Title/file.mp3` (raw body)
-  uploads a file (audio, pictures, .opf/.json/.txt; `409` if it exists unless
-  `&overwrite=1`); `PUT`/`DELETE /api/books/{id}/cover` (raw picture body);
+  uploads a file (audio, pictures, .opf/.json/.txt; `409` if a file of that name and
+  size exists, `422` if a different one does, unless `&overwrite=1`); `PUT`/`DELETE /api/books/{id}/cover` (raw picture body);
   `PUT /api/books/{id}/chapters` with `chapters: [{title, startMs}]` (`[]` goes back to
   the files' chapters); `PUT /api/books/{id}/metadata?rescan=0` saves without rescanning,
   for batches; `GET /api/problems`; `GET`/`PUT /api/settings` (`name`,

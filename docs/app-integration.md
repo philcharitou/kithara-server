@@ -48,9 +48,20 @@ Files can also carry `mimeType`.
 - `author`, `narrator`, `series` and `seriesIndex` are filled much more often now, from
   folder names, `.opf`, `desc.txt`, audiobookshelf's `metadata.json`, and admin edits.
   Sorting and grouping by series is worth adding.
-- A book's `updatedAt` moves whenever an admin changes its details, cover or chapters.
-  The existing "skip unchanged books" logic already picks that up. Fetch the cover again
-  when `updatedAt` changes.
+- A book's `updatedAt` moves whenever an admin changes its details, cover or chapters,
+  and also when one is taken back (a custom cover removed, edits undone): it never goes
+  back in time. The existing "skip unchanged books" logic already picks that up. Fetch
+  the cover again when `updatedAt` changes, unless the user chose their own cover.
+- Progress stamped more than 5 minutes in the future (a phone whose clock runs fast) is
+  stored as of the server's time. Keep the `updatedAt` of the record the server answers
+  with (`200` or `409`), not your own: otherwise a fast clock leaves the device's record
+  newer than everything the server sends back, and it stops taking other devices'
+  positions.
+- Uploads (`PUT /api/libraries/{name}/files`): `409` means a file of that name and
+  size is already there, as when an upload resumes, and is safe to skip. `422` means a
+  *different* file has that name (two parts both called `01.mp3`): the upload has not
+  gone through. Give each part a name of its own (keep disc folders, or number the
+  parts) rather than skipping it.
 - The catalogue is sent gzipped, with `ETag` and `Vary: Accept-Encoding`. Both platforms'
   HTTP stacks decompress it on their own. Send `If-None-Match` to get `304` when nothing
   has changed.
