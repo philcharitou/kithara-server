@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 // Routes behind the web page's player and admin tools: signed audio links, a user's
@@ -143,9 +144,10 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request, user, token stri
 		writeError(w, http.StatusBadRequest, "give the file's path inside the library, like Author/Title/part 1.mp3")
 		return
 	}
-	// No hidden files or folders (that covers .kithara-id), and nothing Windows refuses.
+	// No hidden files or folders (that covers .kithara-id), and nothing Windows refuses
+	// (control characters among it).
 	for _, part := range strings.Split(rel, "/") {
-		if strings.HasPrefix(part, ".") || strings.ContainsAny(part, `:*?"<>|`) {
+		if strings.HasPrefix(part, ".") || strings.ContainsAny(part, `:*?"<>|`) || strings.ContainsFunc(part, unicode.IsControl) {
 			writeError(w, http.StatusBadRequest, "that path is not allowed")
 			return
 		}

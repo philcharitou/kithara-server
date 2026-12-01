@@ -1,0 +1,11 @@
+[
+  {
+    "id": "cff18cd3b787",
+    "name": "Phone",
+    "url": "https://ntfy.invalid/kithara",
+    "format": "ntfy",
+    "events": [
+      "book.added"
+    ]
+  }
+]

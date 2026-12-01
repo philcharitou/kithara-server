@@ -140,9 +140,15 @@ header, as now.
 ```
 POST /api/sessions
 { "sessions": [ { "id": "8c1f…", "bookId": "…", "startedAt": …, "endedAt": …,
-                  "startPositionMs": …, "endPositionMs": …, "listenedMs": … } ] }
+                  "startPositionMs": …, "endPositionMs": …, "listenedMs": … } ],
+  "sentAt": … }
 → { "stored": 1 }
 ```
+
+- Send `sentAt`, the device's clock as it sends the batch, as for progress: the server
+  moves the sessions' times onto its own clock, so a device whose clock runs fast isn't
+  refused for sessions that "end in the future", and one that runs slow doesn't file
+  its listening under the wrong day.
 
 - `id` is the app's own: 1 to 64 characters from `A–Z a–z 0–9 - _`. Sending the same
   id again from the same device **replaces** the stored session, so upload a session as

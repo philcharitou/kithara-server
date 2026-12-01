@@ -1,0 +1,15 @@
+{
+  "sessions": [
+    {
+      "bookId": "6a3215c7aa5e",
+      "device": "phone",
+      "deviceId": "6be1c6e4b453",
+      "endPositionMs": 1500,
+      "endedAt": 1796154608000,
+      "id": "s1",
+      "listenedMs": 60000,
+      "startPositionMs": 0,
+      "startedAt": 1796154548000
+    }
+  ]
+}

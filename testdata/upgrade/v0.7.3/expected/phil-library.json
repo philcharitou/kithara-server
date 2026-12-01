@@ -1,0 +1,175 @@
+{
+  "books": [
+    {
+      "chapters": [],
+      "durationMs": 1000,
+      "files": [
+        {
+          "durationMs": 1000,
+          "index": 0,
+          "mimeType": "audio/mp4",
+          "name": "gruffalo.m4b",
+          "sizeBytes": 1008,
+          "url": "/audio/1e0fa5fb61f7/0"
+        }
+      ],
+      "id": "1e0fa5fb61f7",
+      "library": "Kids",
+      "title": "Gruffalo",
+      "updatedAt": 1796155146610
+    },
+    {
+      "author": "Pat Doe",
+      "chapters": [],
+      "durationMs": 1000,
+      "files": [
+        {
+          "durationMs": 1000,
+          "index": 0,
+          "mimeType": "audio/mp4",
+          "name": "Loose Book.m4b",
+          "sizeBytes": 1008,
+          "url": "/audio/ca33cc4d8674/0"
+        }
+      ],
+      "id": "ca33cc4d8674",
+      "library": "Audiobooks",
+      "title": "Not So Loose",
+      "updatedAt": 1796155148476
+    },
+    {
+      "author": "Mara Quill",
+      "chapters": [],
+      "durationMs": 1000,
+      "files": [
+        {
+          "durationMs": 1000,
+          "index": 0,
+          "mimeType": "audio/mp4",
+          "name": "01.m4b",
+          "sizeBytes": 1008,
+          "url": "/audio/acafdd7d4009/0"
+        }
+      ],
+      "id": "acafdd7d4009",
+      "library": "Audiobooks",
+      "series": "Two Halves",
+      "title": "Part One",
+      "updatedAt": 1796155146528
+    },
+    {
+      "author": "Jonah Kessler, Ana Ruiz",
+      "chapters": [],
+      "coverUrl": "/covers/6a3215c7aa5e",
+      "description": "Edited by hand.",
+      "durationMs": 2000,
+      "files": [
+        {
+          "durationMs": 1000,
+          "index": 0,
+          "mimeType": "audio/mp4",
+          "name": "part 1.m4b",
+          "sizeBytes": 1008,
+          "url": "/audio/6a3215c7aa5e/0"
+        },
+        {
+          "durationMs": 1000,
+          "index": 1,
+          "mimeType": "audio/mp4",
+          "name": "part 2.m4b",
+          "sizeBytes": 1008,
+          "url": "/audio/6a3215c7aa5e/1"
+        }
+      ],
+      "genres": [
+        "Fantasy"
+      ],
+      "id": "6a3215c7aa5e",
+      "library": "Audiobooks",
+      "narrator": "Sam Hale",
+      "publishedYear": "2019",
+      "series": "Tides",
+      "seriesIndex": 2,
+      "subtitle": "A Voyage",
+      "title": "Salt & Starlight",
+      "updatedAt": 1796155148408
+    },
+    {
+      "author": "Elena Marchetti",
+      "chapters": [],
+      "coverUrl": "/covers/2727da721c59",
+      "durationMs": 1000,
+      "files": [
+        {
+          "durationMs": 1000,
+          "index": 0,
+          "mimeType": "audio/mp4",
+          "name": "The Cartographer's Daughter.m4b",
+          "sizeBytes": 1008,
+          "url": "/audio/2727da721c59/0"
+        }
+      ],
+      "id": "2727da721c59",
+      "library": "Audiobooks",
+      "title": "The Cartographer's Daughter",
+      "updatedAt": 1796155148532
+    },
+    {
+      "author": "Mara Quill",
+      "chapters": [],
+      "durationMs": 1000,
+      "files": [
+        {
+          "durationMs": 1000,
+          "index": 0,
+          "mimeType": "audio/mp4",
+          "name": "01.m4b",
+          "sizeBytes": 1008,
+          "url": "/audio/8b1d08d656d7/0"
+        }
+      ],
+      "id": "8b1d08d656d7",
+      "library": "Audiobooks",
+      "title": "Two Halves Part Two",
+      "updatedAt": 1796155146562
+    },
+    {
+      "chapters": [
+        {
+          "endMs": 1000,
+          "startMs": 0,
+          "title": "Opening"
+        },
+        {
+          "endMs": 2000,
+          "startMs": 1000,
+          "title": "The Thaw"
+        }
+      ],
+      "durationMs": 2000,
+      "files": [
+        {
+          "durationMs": 1000,
+          "index": 0,
+          "mimeType": "audio/mp4",
+          "name": "track 01.m4b",
+          "sizeBytes": 1008,
+          "url": "/audio/55c76171d978/0"
+        },
+        {
+          "durationMs": 1000,
+          "index": 1,
+          "mimeType": "audio/mp4",
+          "name": "track 01.m4b",
+          "sizeBytes": 1008,
+          "url": "/audio/55c76171d978/1"
+        }
+      ],
+      "id": "55c76171d978",
+      "library": "Audiobooks",
+      "title": "Winter Counting",
+      "updatedAt": 1796155148571
+    }
+  ],
+  "updatedAt": 1796155148571
+}

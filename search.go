@@ -20,6 +20,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 )
 
 // Search: the apps ask this server, and it asks the plugins (docs/server-plugins.md).
@@ -118,7 +119,7 @@ func plain(s string, n int) string {
 		}
 		return r
 	}, s)
-	return clip(strings.TrimSpace(spaceRe.ReplaceAllString(s, " ")), n)
+	return strings.TrimRightFunc(clip(strings.TrimSpace(spaceRe.ReplaceAllString(s, " ")), n), unicode.IsSpace)
 }
 
 // paragraphs is plain, but keeps paragraph breaks (descriptions).

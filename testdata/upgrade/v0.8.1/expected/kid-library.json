@@ -1,0 +1,23 @@
+{
+  "books": [
+    {
+      "chapters": [],
+      "durationMs": 1000,
+      "files": [
+        {
+          "durationMs": 1000,
+          "index": 0,
+          "mimeType": "audio/mp4",
+          "name": "gruffalo.m4b",
+          "sizeBytes": 1008,
+          "url": "/audio/6f219edd3a29/0"
+        }
+      ],
+      "id": "6f219edd3a29",
+      "library": "Kids",
+      "title": "Gruffalo",
+      "updatedAt": 1796155167093
+    }
+  ],
+  "updatedAt": 1796155167093
+}

@@ -437,6 +437,8 @@ Everything the app talks is in the protocol document. Server specifics:
   sends), and moves `updatedAt` onto the server's clock by the difference, so devices
   whose clocks disagree compare fairly. It clamps `positionMs` to the book's duration and answers
   `409` with the stored record when the incoming `updatedAt` is older.
+- `POST /api/sessions` takes an optional `sentAt` too, and moves the sessions' times the
+  same way.
 - `GET /api/library` carries an `ETag`; send it back as `If-None-Match` to get `304`
   when nothing has changed.
 - `POST /api/rescan` (admin) triggers a scan and returns the book count.

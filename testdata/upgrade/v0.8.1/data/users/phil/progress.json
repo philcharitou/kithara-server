@@ -1,0 +1,25 @@
+{
+  "5a349c8ad78f": {
+    "bookId": "5a349c8ad78f",
+    "positionMs": 1200,
+    "updatedAt": 1796155132000,
+    "finished": false,
+    "startedAt": 1796155132000
+  },
+  "815d5586dd5e": {
+    "bookId": "815d5586dd5e",
+    "positionMs": 1500,
+    "updatedAt": 1796155112000,
+    "finished": false,
+    "speed": 1.25,
+    "startedAt": 1796155112000
+  },
+  "86dc6466b5c6": {
+    "bookId": "86dc6466b5c6",
+    "positionMs": 900,
+    "updatedAt": 1796155122000,
+    "finished": true,
+    "startedAt": 1796155122000,
+    "finishedAt": 1796155122000
+  }
+}

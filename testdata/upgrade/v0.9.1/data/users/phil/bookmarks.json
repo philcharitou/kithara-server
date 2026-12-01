@@ -1,0 +1,16 @@
+[
+  {
+    "id": "bm_c3895b78aa85",
+    "bookId": "f2bc95f8d74b",
+    "positionMs": 700,
+    "label": "The storm",
+    "createdAt": 1796155511496
+  },
+  {
+    "id": "bm_601760cfc00a",
+    "bookId": "d68a394515a6",
+    "positionMs": 1100,
+    "label": "Snow",
+    "createdAt": 1796155511559
+  }
+]

@@ -1,0 +1,17 @@
+{
+  "kid": {
+    "salt": "e688d8256f37f89d66ce632ff4b9a445",
+    "hash": "accb653cbfe67887ed36611c256ffa3d2fb569544a0caf6f0738aca5b9b97682",
+    "iter": 600000,
+    "role": "user",
+    "libraries": [
+      "kids"
+    ]
+  },
+  "phil": {
+    "salt": "ee8d1ad0b28cecfbf5089a1756ed0460",
+    "hash": "2094ff6c41e433faa152656ac45b1e1588aa7aa2b9476f497718a07bbafb5e60",
+    "iter": 600000,
+    "role": "admin"
+  }
+}

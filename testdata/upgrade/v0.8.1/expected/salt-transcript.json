@@ -1,0 +1,27 @@
+{
+  "bookId": "815d5586dd5e",
+  "chapters": [
+    {
+      "engine": "whisper",
+      "index": 0,
+      "model": "tiny.en",
+      "status": "DONE",
+      "updatedAt": 1796155172918
+    },
+    {
+      "engine": "whisper",
+      "index": 1,
+      "model": "tiny.en",
+      "status": "DONE",
+      "updatedAt": 1796155172918
+    }
+  ],
+  "passages": [
+    {
+      "chapterIndex": 0,
+      "endMs": 800,
+      "startMs": 0,
+      "text": "Salty night."
+    }
+  ]
+}

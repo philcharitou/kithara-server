@@ -553,10 +553,13 @@ func (s *server) sessionsHandler(w http.ResponseWriter, r *http.Request, user, t
 	writeJSONResponse(w, 200, map[string]any{"sessions": list})
 }
 
-// reportSessions takes {"sessions": [...]} from a device that records its own.
+// reportSessions takes {"sessions": [...], "sentAt": ...} from a device that records its
+// own. sentAt, the device's clock as it sent them, puts their times on the server's
+// clock, as for progress: a device whose clock is off still reports.
 func (s *server) reportSessions(w http.ResponseWriter, r *http.Request, user, token string) {
 	var in struct {
 		Sessions []ListeningSession `json:"sessions"`
+		SentAt   int64              `json:"sentAt"`
 	}
 	if err := readBody(r, &in); err != nil || len(in.Sessions) > maxReportBatch {
 		writeError(w, http.StatusBadRequest, "send {\"sessions\": [...]}, up to 500 at a time")
@@ -564,7 +567,12 @@ func (s *server) reportSessions(w http.ResponseWriter, r *http.Request, user, to
 	}
 	now := time.Now().UnixMilli()
 	a := s.acct(user)
-	for i, ls := range in.Sessions {
+	for i := range in.Sessions {
+		if in.SentAt > 0 {
+			in.Sessions[i].StartedAt += now - in.SentAt
+			in.Sessions[i].EndedAt += now - in.SentAt
+		}
+		ls := in.Sessions[i]
 		if msg := checkReported(ls, now); msg != "" {
 			writeError(w, http.StatusBadRequest, ls.ID+": "+msg)
 			return

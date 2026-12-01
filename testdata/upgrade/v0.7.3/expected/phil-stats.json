@@ -1,0 +1,21 @@
+{
+  "books": [
+    {
+      "bookId": "6a3215c7aa5e",
+      "lastListenedAt": 1796154608000,
+      "listenedMs": 60000
+    }
+  ],
+  "booksFinished": 1,
+  "booksStarted": 3,
+  "currentStreakDays": 1,
+  "days": [
+    {
+      "date": "2026-12-01",
+      "listenedMs": 60000
+    }
+  ],
+  "daysListened": 1,
+  "longestStreakDays": 1,
+  "totalListenedMs": 60000
+}

@@ -111,3 +111,27 @@ func TestUndoingAnEditMovesForward(t *testing.T) {
 		t.Fatal("the title edit is still there")
 	}
 }
+
+// Sessions from a device whose clock runs two hours fast are taken, on the server's clock,
+// when it sends sentAt; without it they "end in the future" and are refused.
+func TestSessionsSentAtCorrectsClocks(t *testing.T) {
+	ts, _, _, _ := twoLibraryServer(t)
+	phone := loginAs(t, ts, "phil", "correct horse", "phone")
+	b := bookNamed(t, catalogueOf(t, ts, phone, "").Books, "Salt and Starlight")
+	ahead := time.Now().UnixMilli() + 2*60*60*1000
+	s := ListeningSession{ID: "fast-1", BookID: b.ID, StartedAt: ahead - 60000, EndedAt: ahead, ListenedMs: 60000}
+	if res, _ := call(t, ts, "POST", "/api/sessions", phone, map[string]any{"sessions": []ListeningSession{s}}); res.StatusCode != 400 {
+		t.Fatalf("a session two hours ahead, no sentAt: %d", res.StatusCode)
+	}
+	res, body := call(t, ts, "POST", "/api/sessions", phone, map[string]any{"sessions": []ListeningSession{s}, "sentAt": ahead})
+	if res.StatusCode != 200 {
+		t.Fatalf("with sentAt: %d %s", res.StatusCode, body)
+	}
+	var got struct{ Sessions []ListeningSession }
+	_, body = call(t, ts, "GET", "/api/sessions", phone, nil)
+	json.Unmarshal(body, &got)
+	now := time.Now().UnixMilli()
+	if len(got.Sessions) != 1 || got.Sessions[0].EndedAt > now || got.Sessions[0].EndedAt < now-10000 || got.Sessions[0].EndedAt-got.Sessions[0].StartedAt != 60000 {
+		t.Fatalf("stored as %+v, now %d", got.Sessions, now)
+	}
+}

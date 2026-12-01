@@ -1,0 +1,8 @@
+{
+  "devices": 1,
+  "libraries": [
+    "kids"
+  ],
+  "name": "kid",
+  "role": "user"
+}

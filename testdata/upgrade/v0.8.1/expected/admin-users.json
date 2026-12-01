@@ -1,0 +1,17 @@
+{
+  "users": [
+    {
+      "devices": 1,
+      "libraries": [
+        "kids"
+      ],
+      "name": "kid",
+      "role": "user"
+    },
+    {
+      "devices": 2,
+      "name": "phil",
+      "role": "admin"
+    }
+  ]
+}

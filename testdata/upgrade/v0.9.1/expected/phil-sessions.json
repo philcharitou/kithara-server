@@ -1,0 +1,28 @@
+{
+  "sessions": [
+    {
+      "bookId": "f2bc95f8d74b",
+      "device": "phone",
+      "deviceId": "637432a9f332",
+      "endPositionMs": 1500,
+      "endedAt": 1796154970000,
+      "id": "s1",
+      "listenedMs": 60000,
+      "startPositionMs": 0,
+      "startedAt": 1796154910000
+    },
+    {
+      "author": "Someone",
+      "bookId": "ext_0123456789abcdef01234567",
+      "device": "phone",
+      "deviceId": "637432a9f332",
+      "endPositionMs": 9000,
+      "endedAt": 1796155210000,
+      "id": "s2",
+      "listenedMs": 100000,
+      "startPositionMs": 0,
+      "startedAt": 1796155110000,
+      "title": "Phone Book"
+    }
+  ]
+}

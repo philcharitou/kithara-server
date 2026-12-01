@@ -1,0 +1,20 @@
+[
+  {
+    "id": "d2b855684cb0",
+    "name": "Sea Stories",
+    "description": "Salt and more",
+    "bookIds": [
+      "f2bc95f8d74b",
+      "88d578b4d8fa"
+    ],
+    "updatedAt": 1796155511614
+  },
+  {
+    "id": "0cbc415aea94",
+    "name": "For Kids",
+    "bookIds": [
+      "70dd9cdb6c62"
+    ],
+    "updatedAt": 1796155511660
+  }
+]

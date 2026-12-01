@@ -219,7 +219,9 @@ func containerOf(path string) string {
 
 // ffmetadata is ffmpeg's metadata file: tags, then chapters in milliseconds.
 func ffmetadata(tags map[string]string, chapters []Chapter) string {
-	esc := strings.NewReplacer(`\`, `\\`, "=", `\=`, ";", `\;`, "#", `\#`, "\n", "\\\n")
+	// ffmpeg ends a line at a NUL byte too, escaped or not, so a NUL goes: past it, a
+	// title would be read as tags and chapters of its own.
+	esc := strings.NewReplacer("\x00", "", `\`, `\\`, "=", `\=`, ";", `\;`, "#", `\#`, "\n", "\\\n")
 	var sb strings.Builder
 	sb.WriteString(";FFMETADATA1\n")
 	keys := make([]string, 0, len(tags))
@@ -228,7 +230,7 @@ func ffmetadata(tags map[string]string, chapters []Chapter) string {
 	}
 	slices.Sort(keys)
 	for _, k := range keys {
-		if v := strings.TrimSpace(tags[k]); v != "" {
+		if v := strings.TrimSpace(strings.ReplaceAll(tags[k], "\x00", "")); v != "" {
 			fmt.Fprintf(&sb, "%s=%s\n", k, esc.Replace(v))
 		}
 	}

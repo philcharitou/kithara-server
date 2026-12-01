@@ -1,0 +1,25 @@
+{
+  "events": [
+    "book.added",
+    "transcription.finished",
+    "transcription.failed",
+    "backup.finished",
+    "backup.failed",
+    "files.finished",
+    "files.failed",
+    "scan.problems",
+    "download.finished",
+    "download.failed"
+  ],
+  "hooks": [
+    {
+      "events": [
+        "book.added"
+      ],
+      "format": "ntfy",
+      "id": "72cd4ee60b4a",
+      "name": "Phone",
+      "url": "https://ntfy.invalid/kithara"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "dir": "/src/testdata/upgrade/v0.9.1/data/backups",
+  "files": [
+    {
+      "at": 1796155512041,
+      "name": "kithara-backup-2026-12-01-2005.zip",
+      "size": 4926
+    }
+  ],
+  "last": {
+    "at": 1796155512037,
+    "file": "kithara-backup-2026-12-01-2005.zip"
+  },
+  "settings": {
+    "daily": true,
+    "hour": 3,
+    "keep": 4
+  }
+}

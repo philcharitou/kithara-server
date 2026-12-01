@@ -1024,7 +1024,7 @@ func (l *library) buildBook(r *libRoot, dir string, files []string, fallbackTitl
 			DurationMs: pr.DurationMs, SizeBytes: info.Size(), MimeType: audioExt[strings.ToLower(filepath.Ext(path))], path: path,
 		})
 		var chs []Chapter
-		for _, c := range pr.Chapters {
+		for _, c := range clampChapters(pr.Chapters, pr.DurationMs) {
 			chs = append(chs, Chapter{Title: c.Title, StartMs: offset + c.StartMs, EndMs: offset + c.EndMs})
 		}
 		if len(chs) > 0 {
@@ -1118,7 +1118,8 @@ func (l *library) buildBook(r *libRoot, dir string, files []string, fallbackTitl
 	return b, nil
 }
 
-// clampChapters keeps chapters from a metadata file on the book's timeline, in order.
+// clampChapters keeps chapters (from a file's own marks, or a metadata file) on the
+// timeline, in order: one that ends before it starts, or starts past the end, goes.
 func clampChapters(chs []Chapter, durationMs int64) []Chapter {
 	var out []Chapter
 	for _, c := range chs {

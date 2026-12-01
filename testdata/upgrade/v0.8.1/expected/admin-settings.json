@@ -1,0 +1,14 @@
+{
+  "defaults": {
+    "name": "Old Shelf",
+    "rescanMinutes": 0
+  },
+  "effective": {
+    "name": "Phil Shelf",
+    "rescanMinutes": 30
+  },
+  "saved": {
+    "name": "Phil Shelf",
+    "rescanMinutes": 30
+  }
+}

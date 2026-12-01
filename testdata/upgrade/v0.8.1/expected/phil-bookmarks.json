@@ -1,0 +1,18 @@
+{
+  "bookmarks": [
+    {
+      "bookId": "815d5586dd5e",
+      "createdAt": 1796155172559,
+      "id": "bm_5728774f7997",
+      "label": "The storm",
+      "positionMs": 700
+    },
+    {
+      "bookId": "5a349c8ad78f",
+      "createdAt": 1796155172594,
+      "id": "bm_322946c6e602",
+      "label": "Snow",
+      "positionMs": 1100
+    }
+  ]
+}

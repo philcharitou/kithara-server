@@ -1,0 +1,20 @@
+{
+  "libraries": [
+    {
+      "books": 6,
+      "durationMs": 8000,
+      "fixed": true,
+      "name": "Audiobooks",
+      "path": "/out/v0.7.3/books/Audiobooks",
+      "updatedAt": 1796155148571
+    },
+    {
+      "books": 1,
+      "durationMs": 1000,
+      "fixed": true,
+      "name": "Kids",
+      "path": "/out/v0.7.3/books/Kids",
+      "updatedAt": 1796155146610
+    }
+  ]
+}

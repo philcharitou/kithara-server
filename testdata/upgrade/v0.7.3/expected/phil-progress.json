@@ -1,0 +1,27 @@
+{
+  "progress": [
+    {
+      "bookId": "2727da721c59",
+      "finished": true,
+      "finishedAt": 1796155098000,
+      "positionMs": 900,
+      "startedAt": 1796155098000,
+      "updatedAt": 1796155098000
+    },
+    {
+      "bookId": "55c76171d978",
+      "finished": false,
+      "positionMs": 1200,
+      "startedAt": 1796155108000,
+      "updatedAt": 1796155108000
+    },
+    {
+      "bookId": "6a3215c7aa5e",
+      "finished": false,
+      "positionMs": 1500,
+      "speed": 1.25,
+      "startedAt": 1796155088000,
+      "updatedAt": 1796155088000
+    }
+  ]
+}

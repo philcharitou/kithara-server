@@ -1,0 +1,22 @@
+{
+  "collections": [
+    {
+      "bookIds": [
+        "815d5586dd5e",
+        "86dc6466b5c6"
+      ],
+      "description": "Salt and more",
+      "id": "eb09d8ce6bdb",
+      "name": "Sea Stories",
+      "updatedAt": 1796155172626
+    },
+    {
+      "bookIds": [
+        "6f219edd3a29"
+      ],
+      "id": "5e6b0f5cff1f",
+      "name": "For Kids",
+      "updatedAt": 1796155172655
+    }
+  ]
+}

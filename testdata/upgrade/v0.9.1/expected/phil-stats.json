@@ -1,0 +1,27 @@
+{
+  "books": [
+    {
+      "bookId": "ext_0123456789abcdef01234567",
+      "lastListenedAt": 1796155210000,
+      "listenedMs": 100000,
+      "title": "Phone Book"
+    },
+    {
+      "bookId": "f2bc95f8d74b",
+      "lastListenedAt": 1796154970000,
+      "listenedMs": 60000
+    }
+  ],
+  "booksFinished": 1,
+  "booksStarted": 3,
+  "currentStreakDays": 1,
+  "days": [
+    {
+      "date": "2026-12-01",
+      "listenedMs": 160000
+    }
+  ],
+  "daysListened": 1,
+  "longestStreakDays": 1,
+  "totalListenedMs": 160000
+}

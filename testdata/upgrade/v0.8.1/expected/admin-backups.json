@@ -1,0 +1,19 @@
+{
+  "dir": "/out/v0.8.1/data/backups",
+  "files": [
+    {
+      "at": 1796155172601,
+      "name": "kithara-backup-2026-12-01-1959.zip",
+      "size": 5253
+    }
+  ],
+  "last": {
+    "at": 1796155172911,
+    "file": "kithara-backup-2026-12-01-1959.zip"
+  },
+  "settings": {
+    "daily": true,
+    "hour": 3,
+    "keep": 4
+  }
+}
