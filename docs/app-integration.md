@@ -230,9 +230,10 @@ between the app and **this server**. The server does its own PKCE with the provi
    within 2 minutes, and only with the matching verifier. Otherwise the answer is `401`.
 
 Register the `kithara` URL scheme on both platforms. An existing account is linked
-once by its owner (from the web page's Account page, or in the app: while signed in,
-`POST /api/oidc/link` returns a `code`; add `&link=<code>` to the start address, and the
-sign-in that follows links this account). After that, the provider's sign-in reaches
+once by its owner, from the web page's Account page. (The code from `POST /api/oidc/link`
+works only in the browser that asked for it, which a cookie proves: otherwise anyone could
+send someone else a start address with their own code and take over that person's
+provider sign-in. An app that wants to offer linking opens the web page's Account page.) After that, the provider's sign-in reaches
 it. Someone with no account here gets the error to show, unless the admin turned on
 automatic accounts. `GET /api/me` has `sso: true` once an account is linked, and
 `DELETE /api/me/oidc` unlinks it.

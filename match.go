@@ -419,9 +419,20 @@ func lockOverride(id string) func() {
 	return mu.(*sync.Mutex).Unlock
 }
 
-// clearOverride forgets the metadata and cover kept for a book.
+// clearOverride forgets the details and cover kept for a book. Edited chapters, kept in
+// the same file, stay: they have a reset of their own (PUT chapters with none).
 func clearOverride(dataDir, id string) {
-	_ = os.Remove(overridePath(dataDir, id))
+	func() {
+		defer lockOverride(id)()
+		old := map[string]any{}
+		if err := readJSON(overridePath(dataDir, id), &old); err == nil && old["chapters"] != nil {
+			if err := writeJSON(overridePath(dataDir, id), map[string]any{"chapters": old["chapters"]}); err != nil {
+				log.Printf("keeping the chapters of %s: %v", id, err)
+			}
+			return
+		}
+		_ = os.Remove(overridePath(dataDir, id))
+	}()
 	removeOverrideCovers(dataDir, id)
 	markChanged(dataDir, id)
 }

@@ -85,15 +85,22 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request, user, to
 		writeError(w, http.StatusForbidden, "the current password is wrong")
 		return
 	}
-	device := s.store.tokenInfo(token).Device
+	was := s.store.tokenInfo(token)
 	if err := s.store.setPassword(user, in.New); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	fresh, err := s.store.issueToken(user, device)
+	fresh, err := s.store.issueToken(user, was.Device)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	// The same device: if it sent its own sessions, the server still mustn't estimate
+	// them too.
+	if was.Reports {
+		if err := s.store.markReporting(fresh); err != nil {
+			log.Printf("sessions for %s: %v", user, err)
+		}
 	}
 	writeJSONResponse(w, 200, map[string]string{"token": fresh})
 }
@@ -176,12 +183,15 @@ func (s *server) upload(w http.ResponseWriter, r *http.Request, user, token stri
 		writeError(w, http.StatusBadRequest, "that path leads outside the library")
 		return
 	}
-	tmp := dst + ".kithara-upload"
-	f, err := os.Create(tmp)
+	// A temporary file of its own (hidden from scans): a retry while the first try is
+	// still being read must not write into the same one.
+	f, err := os.CreateTemp(filepath.Dir(dst), "."+filepath.Base(dst)+".*.kithara-upload")
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "cannot write into the library: "+err.Error())
 		return
 	}
+	tmp := f.Name()
+	_ = f.Chmod(0o644) // as an ordinary file in the library, not CreateTemp's owner-only
 	n, err := io.Copy(f, r.Body)
 	if cerr := f.Close(); err == nil {
 		err = cerr

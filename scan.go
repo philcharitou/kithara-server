@@ -10,12 +10,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -185,12 +187,21 @@ func (l *library) newRoot(sp libSpec, first bool) *libRoot {
 		abs, _ := filepath.Abs(sp.Path)
 		r.name = filepath.Base(abs)
 	}
-	r.idsPath = filepath.Join(l.dataDir, "ids-"+slug(r.name)+".json")
-	if _, err := os.Stat(r.idsPath); err != nil && first {
-		_ = readJSON(filepath.Join(l.dataDir, "ids.json"), &r.ids)
-		r.idsDirty = len(r.ids) > 0 // written to ids-<name>.json on the first scan
-	} else {
+	// ids-<slug>-<hash of the exact name>.json: the slug alone is the same for "Sci-Fi"
+	// and "Sci Fi", or for any two names without Latin letters ("library"), and two
+	// libraries sharing one file write over each other's records.
+	sum := sha256.Sum256([]byte(r.name))
+	r.idsPath = filepath.Join(l.dataDir, "ids-"+slug(r.name)+"-"+hex.EncodeToString(sum[:4])+".json")
+	older := filepath.Join(l.dataDir, "ids-"+slug(r.name)+".json") // before 0.9.2
+	switch {
+	case fileExists(r.idsPath):
 		_ = readJSON(r.idsPath, &r.ids)
+	case fileExists(older):
+		_ = readJSON(older, &r.ids)
+		r.idsDirty = len(r.ids) > 0 // written to the new name on the first scan
+	case first:
+		_ = readJSON(filepath.Join(l.dataDir, "ids.json"), &r.ids)
+		r.idsDirty = len(r.ids) > 0
 	}
 	for rel, id := range r.ids {
 		if !validID(id) {
@@ -198,6 +209,11 @@ func (l *library) newRoot(sp libSpec, first bool) *libRoot {
 		}
 	}
 	return r
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // parseLibSpec reads "DIR" or "NAME=DIR". A path that happens to hold "=" is still a
@@ -563,7 +579,7 @@ func (l *library) scanRoot(r *libRoot) ([]Book, error) {
 	if _, err := os.Stat(r.path); err != nil {
 		return nil, err
 	}
-	dirs, loose, err := findBooks(r.path)
+	dirs, loose, unread, err := findBooks(r.path)
 	if err != nil {
 		return nil, err
 	}
@@ -573,12 +589,33 @@ func (l *library) scanRoot(r *libRoot) ([]Book, error) {
 		paths = append(paths, d.files...)
 	}
 	l.probeAll(append(paths, loose...))
+	// A book that read before but can't now (a file held, a slow share, a read error) is
+	// kept as it was rather than dropped: the apps take a book missing from the
+	// catalogue to be gone, and forget it.
+	l.mu.RLock()
+	before := r.books
+	l.mu.RUnlock()
+	// previous is the last scan's book at path: a folder's, or a loose file's.
+	previous := func(path string, loose bool) (Book, bool) {
+		for _, b := range before {
+			if b.loose == loose && ((!loose && b.dir == path) || (loose && len(b.Files) > 0 && b.Files[0].path == path)) {
+				return b, true
+			}
+		}
+		return Book{}, false
+	}
 	var books []Book
+	failed := func(path string, loose bool, err error) {
+		log.Printf("skip %s: %v", path, err)
+		r.problems = append(r.problems, Problem{Library: r.name, Path: path, Error: err.Error()})
+		if b, ok := previous(path, loose); ok {
+			books = append(books, b)
+		}
+	}
 	for _, d := range dirs {
 		b, err := l.buildBook(r, d.path, d.files, d.name, false, d.plain)
 		if err != nil {
-			log.Printf("skip %s: %v", d.path, err)
-			r.problems = append(r.problems, Problem{Library: r.name, Path: d.path, Error: err.Error()})
+			failed(d.path, false, err)
 			continue
 		}
 		books = append(books, b)
@@ -586,13 +623,27 @@ func (l *library) scanRoot(r *libRoot) ([]Book, error) {
 	for _, f := range loose {
 		b, err := l.buildBook(r, filepath.Dir(f), []string{f}, strings.TrimSuffix(filepath.Base(f), filepath.Ext(f)), true, nil)
 		if err != nil {
-			log.Printf("skip %s: %v", f, err)
-			r.problems = append(r.problems, Problem{Library: r.name, Path: f, Error: err.Error()})
+			failed(f, true, err)
 			continue
 		}
 		books = append(books, b)
 	}
+	// Folders that couldn't be read: the books the last scan found in them stay.
+	for _, u := range unread {
+		r.problems = append(r.problems, Problem{Library: r.name, Path: u.path, Error: "could not be read: " + u.err.Error()})
+		for _, b := range before {
+			if (b.dir == u.path || within(b.dir, u.path)) && !slices.ContainsFunc(books, func(x Book) bool { return x.ID == b.ID }) {
+				books = append(books, b)
+			}
+		}
+	}
 	return books, nil
+}
+
+// unreadDir is a folder in a library that could not be read during a scan.
+type unreadDir struct {
+	path string
+	err  error
 }
 
 type bookDir struct {
@@ -604,15 +655,17 @@ type bookDir struct {
 
 // findBooks decides what counts as a book: a folder with audio files directly in it,
 // or a folder whose only audio lives in CD1/CD2-style subfolders, or a lone audio file
-// in a folder that is otherwise a container of books.
-func findBooks(root string) ([]bookDir, []string, error) {
+// in a folder that is otherwise a container of books. Folders inside the library that
+// can't be read are listed apart, so their books aren't taken to be gone.
+func findBooks(root string) ([]bookDir, []string, []unreadDir, error) {
 	var dirs []bookDir
 	var loose []string
+	var unread []unreadDir
 	var walk func(dir string, depth int) (bool, error)
 	// The library's real path, once: links in it must resolve inside it.
 	base, err := filepath.EvalSymlinks(root)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	walk = func(dir string, depth int) (bool, error) {
 		entries, err := os.ReadDir(dir)
@@ -654,7 +707,13 @@ func findBooks(root string) ([]bookDir, []string, error) {
 				}
 				sortNatural(names)
 				for _, n := range names {
-					sub, _ := os.ReadDir(filepath.Join(dir, n))
+					sub, err := os.ReadDir(filepath.Join(dir, n))
+					if err != nil {
+						// A book missing a disc would be published short: the whole book
+						// waits, as it was, for the next scan.
+						unread = append(unread, unreadDir{dir, err})
+						return true, nil
+					}
 					var part []string
 					for _, e := range sub {
 						if isAudio(base, filepath.Join(dir, n), e) {
@@ -675,6 +734,9 @@ func findBooks(root string) ([]bookDir, []string, error) {
 			has, err := walk(filepath.Join(dir, s.Name()), depth+1)
 			if err != nil {
 				log.Printf("skip %s: %v", filepath.Join(dir, s.Name()), err)
+				if !errors.Is(err, fs.ErrNotExist) { // gone meanwhile is simply gone
+					unread = append(unread, unreadDir{filepath.Join(dir, s.Name()), err})
+				}
 				continue
 			}
 			childHasBooks = childHasBooks || has
@@ -692,7 +754,7 @@ func findBooks(root string) ([]bookDir, []string, error) {
 		return childHasBooks, nil
 	}
 	_, err = walk(root, 0)
-	return dirs, loose, err
+	return dirs, loose, unread, err
 }
 
 // isAudio reports whether a folder entry is an audio file to serve. A link counts
@@ -1002,7 +1064,19 @@ func (l *library) idFor(r *libRoot, dir, firstFile string, loose bool) (string, 
 	rel, _ := filepath.Rel(r.path, dir)
 	key := filepath.ToSlash(rel)
 	p := filepath.Join(dir, sidecarName)
-	if data, err := os.ReadFile(p); err == nil {
+	data, err := os.ReadFile(p)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// There, but unreadable just now (held by a backup or a virus scanner, a disk
+		// error): writing a new id over it would make this a different book for good.
+		l.mu.RLock()
+		id, recorded := r.ids[key]
+		l.mu.RUnlock()
+		if recorded && validID(id) {
+			return id, nil
+		}
+		return "", fmt.Errorf("its %s could not be read: %w", sidecarName, err)
+	}
+	if err == nil {
 		switch id := strings.TrimSpace(string(data)); {
 		case validID(id):
 			l.idByPath(r, key, id) // keep the path record in step with the sidecar
@@ -1161,6 +1235,9 @@ func (c *probeCache) probe(path string, info os.FileInfo) (probeResult, error) {
 		c.mu.Unlock()
 	}
 	r, err := ffprobe(path)
+	if errors.Is(err, errProbeTimeout) {
+		return r, err // a slow share, not a bad file: tried again on the next scan
+	}
 	if err != nil {
 		r = probeResult{V: probeVersion, Err: err.Error(), ErrAt: time.Now().UnixMilli()}
 	}
@@ -1215,6 +1292,8 @@ func init() {
 	}
 }
 
+var errProbeTimeout = errors.New("ffprobe took over two minutes; tried again next scan")
+
 func ffprobe(path string) (probeResult, error) {
 	var out bytes.Buffer
 	// Local files only: a crafted "audio" file must not make ffprobe fetch anything.
@@ -1223,6 +1302,9 @@ func ffprobe(path string) (probeResult, error) {
 	cmd := exec.CommandContext(ctx, "ffprobe", "-v", "quiet", "-protocol_whitelist", "file", "-print_format", "json", "-show_format", "-show_chapters", path)
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return probeResult{}, errProbeTimeout
+		}
 		return probeResult{}, fmt.Errorf("ffprobe: %w", err)
 	}
 	var raw struct {

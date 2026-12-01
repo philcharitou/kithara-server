@@ -154,6 +154,11 @@ function resetCaches() {
   bookmarkCache = null;
   for (const url of coverCache.values()) URL.revokeObjectURL(url);
   coverCache.clear();
+  state.sources = [];
+  clearTimeout(finder.timer);
+  Object.assign(finder, { source: "", q: "", shownQ: null, results: [], page: 0, hasMore: false, total: -1, error: "" });
+  finder.seq++;
+  finder.openSeq++;
 }
 
 function saveToken(token, remember) {
@@ -2517,7 +2522,11 @@ function transcriptPanel(b) {
     } catch (e) { toast(e.message); }
   };
   const stop = async () => {
-    try { await api(`/api/books/${encodeURIComponent(b.id)}/transcribe`, { method: "DELETE" }); txWatch(); } catch (e) { toast(e.message); }
+    try {
+      const r = await api(`/api/books/${encodeURIComponent(b.id)}/transcribe`, { method: "DELETE" });
+      if (!r?.removed && !isAdmin()) toast("Someone else asked for this book; only they or an admin can stop it");
+      txWatch();
+    } catch (e) { toast(e.message); }
   };
   const draw = () => {
     if (tx === undefined) return;
@@ -2566,10 +2575,11 @@ for (const ev of ["wheel", "touchmove"]) dialog.addEventListener(ev, () => { tx.
 async function openTranscript(b, loaded) {
   let data = loaded;
   if (!data) {
-    try { data = await loadTranscript(b.id); } catch (e) { return toast(e.message); }
+    try { data = await loadTranscript(b.id); } catch (e) { toast(e.message); return false; }
   }
   if (!data.passages.length) {
-    return openSheet("Transcript · " + b.title, [emptyNote("No transcript yet."), transcriptPanel(b)], { onBack: () => openBook(b.id) });
+    openSheet("Transcript · " + b.title, [emptyNote("No transcript yet."), transcriptPanel(b)], { onBack: () => openBook(b.id) });
+    return false;
   }
   const list = el("div", { class: "tx" });
   tx.bookId = b.id;
@@ -2610,6 +2620,7 @@ async function openTranscript(b, loaded) {
   ], { onBack: () => openBook(b.id), wide: true });
   tx.playBtn = playBtn;
   if (playing()) followTranscript(playerPosition(), true);
+  return true;
 }
 
 function playFrom(b, ms) {
@@ -2648,7 +2659,7 @@ function searchTranscriptsSheet() {
       results.replaceChildren(...(r.hits.length ? r.hits.map((h) => {
         const b = state.books.find((x) => x.id === h.bookId);
         if (!b) return null;
-        const go_ = () => { openTranscript(b).then(() => playFrom(b, h.startMs)); };
+        const go_ = () => { openTranscript(b).then((opened) => { if (opened) playFrom(b, h.startMs); }); };
         return el("div", { class: "hit", role: "button", tabindex: 0, onclick: go_,
           onkeydown: (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go_(); } } },
           span("t", el("div", { class: "strong clip" }, b.title), el("div", { class: "small" }, h.text)),
@@ -3151,7 +3162,7 @@ async function addToList(b) {
 // ------------------------------------------------------------------ search (plugins)
 
 // finder keeps the last search while the user looks elsewhere.
-const finder = { source: "", q: "", shownQ: null, results: [], page: 0, hasMore: false, total: -1, error: "", seq: 0 };
+const finder = { source: "", q: "", shownQ: null, results: [], page: 0, hasMore: false, total: -1, error: "", seq: 0, openSeq: 0 };
 
 async function viewSearch() {
   if (!state.sources.length) return el("p", { class: "muted" }, "There is nothing to search any more.");
@@ -3224,13 +3235,18 @@ function resultTile(r) {
 }
 
 async function openResult(source, r) {
+  // Only the result opened last may fill the sheet: a slow answer for one opened before
+  // would put the wrong book behind "Add to library".
+  const seq = ++finder.openSeq;
   openSheet(r.title, [el("p", { class: "muted" }, "Loading…")], { wide: true });
   let p;
   try {
     p = await api(`/api/search/${encodeURIComponent(source)}/results/${encodeURIComponent(r.id)}`);
   } catch (e) {
+    if (seq !== finder.openSeq || !dialog.open) return;
     return openSheet(r.title, [el("p", { class: "err" }, e.message)], { wide: true });
   }
+  if (seq !== finder.openSeq || !dialog.open) return;
   const facts = [
     ["Author", p.author], ["Read by", p.narrator], ["Year", p.year],
     ["Length", p.lengthSeconds ? fmtDuration(p.lengthSeconds * 1000) : ""],

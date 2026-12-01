@@ -478,7 +478,8 @@ Everything the app talks is in the protocol document. Server specifics:
   `?device=`. It goes through the provider and back, and ends at the page or app with a
   one-time `code`. `POST /api/oidc/exchange` with `code` and `verifier` returns a
   token, the same as `/api/auth`. To link an existing account, `POST /api/oidc/link`
-  (signed in) returns a one-time `code` to pass to start as `&link=`; `DELETE
+  (signed in) returns a one-time `code` to pass to start as `&link=`, from the same
+  browser (a cookie ties the two, so a code sent to someone else links nobody); `DELETE
   /api/me/oidc` unlinks it, and `GET /api/me` says `sso: true` when linked. Admins set it up with `GET`/`PUT /api/settings/oidc`;
   the secret is never sent back.
 - `GET /api/stats?tzOffset=MINUTES` (minutes east of UTC; days begin at local midnight)

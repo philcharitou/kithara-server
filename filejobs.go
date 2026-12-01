@@ -371,46 +371,104 @@ func (s *server) mergeBook(b *Book, deleteOriginals bool, progress func(float64)
 		}
 	}
 	meta := ffmetadata(fileTags(b, "mp4", 0), chs)
-	out := filepath.Join(b.dir, ".kithara-merge.m4b")
-	args := append(codec, "-movflags", "+faststart")
-	if err := s.remux(paths, true, meta, b.coverPath, args, out, b.DurationMs, progress); err != nil {
+	// A name of its own for each run (hidden from scans): a merge tried again after a
+	// failure must never write over the file an earlier run left.
+	tmpOut, err := os.CreateTemp(b.dir, ".kithara-merge-*.m4b")
+	if err != nil {
 		return "", err
 	}
-	// The old files go aside (or away), then the new one takes their place.
-	for _, f := range b.Files {
-		var err error
-		if deleteOriginals {
-			err = os.Remove(f.path)
-		} else {
-			rel, _ := filepath.Rel(b.dir, f.path)
-			dest := filepath.Join(b.dir, ".originals", rel)
-			if err = os.MkdirAll(filepath.Dir(dest), 0o755); err == nil {
-				err = os.Rename(f.path, dest)
-			}
-		}
-		if err != nil {
-			return "", fmt.Errorf("moving %s aside: %w (the merged file is %s)", f.Name, err, out)
-		}
+	out := tmpOut.Name()
+	_ = tmpOut.Chmod(0o644) // ffmpeg writes into it, keeping its permissions: an ordinary file's
+	tmpOut.Close()
+	args := append(codec, "-movflags", "+faststart")
+	if err := s.remux(paths, true, meta, b.coverPath, args, out, b.DurationMs, progress); err != nil {
+		os.Remove(out)
+		return "", err
 	}
-	name := strings.TrimSpace(unsafeName.ReplaceAllString(b.Title, " "))
+	name := strings.Trim(unsafeName.ReplaceAllString(b.Title, " "), " .") // a leading dot would hide it
 	if name == "" {
 		name = "Book"
 	}
-	final := filepath.Join(b.dir, clip(name, 120)+".m4b")
-	for n := 2; ; n++ {
-		if _, err := os.Stat(final); errors.Is(err, os.ErrNotExist) {
-			break
-		}
-		final = filepath.Join(b.dir, fmt.Sprintf("%s (%d).m4b", clip(name, 120), n))
-	}
-	if err := os.Rename(out, final); err != nil {
+	final, err := s.swapInMerged(b, out, clip(name, 120))
+	if err != nil {
 		return "", err
 	}
 	note := fmt.Sprintf("%s merged into %s, %s", plural(len(b.Files), "file"), filepath.Base(final), how)
-	if deleteOriginals {
-		return note + "; the old files were deleted", nil
+	if !deleteOriginals {
+		return note + "; the old files are in .originals in the book's folder", nil
 	}
-	return note + "; the old files are in .originals in the book's folder", nil
+	// Deleted only now the merged file is in their place; one that won't go stays put.
+	kept := 0
+	for _, f := range b.Files {
+		rel, _ := filepath.Rel(b.dir, f.path)
+		if err := os.Remove(filepath.Join(b.dir, ".originals", rel)); err != nil {
+			kept++
+		}
+	}
+	if kept > 0 {
+		return note + fmt.Sprintf("; %s could not be deleted and are in .originals", plural(kept, "old file")), nil
+	}
+	return note + "; the old files were deleted", nil
+}
+
+// swapInMerged moves a book's parts into .originals and its merged file (out) in their
+// place, as name.m4b, all while no scan runs: a scan between the two would see a book
+// with no audio. If a part won't move (a file held open on Windows, say), the ones
+// moved go back and the merged file goes, leaving the book as it was.
+func (s *server) swapInMerged(b *Book, out, name string) (string, error) {
+	s.lib.scanMu.Lock()
+	defer s.lib.scanMu.Unlock()
+	var moved [][2]string
+	undo := func() {
+		for i := len(moved) - 1; i >= 0; i-- {
+			if err := os.Rename(moved[i][1], moved[i][0]); err != nil {
+				log.Printf("merge of %s: putting %s back: %v", b.dir, moved[i][0], err)
+			}
+		}
+		os.Remove(out)
+	}
+	for _, f := range b.Files {
+		rel, _ := filepath.Rel(b.dir, f.path)
+		dest := filepath.Join(b.dir, ".originals", rel)
+		if _, err := os.Lstat(dest); err == nil {
+			dest = freeName(dest) // an earlier merge's original of the same name stays
+		}
+		err := os.MkdirAll(filepath.Dir(dest), 0o755)
+		if err == nil {
+			err = os.Rename(f.path, dest)
+		}
+		if err != nil {
+			undo()
+			return "", fmt.Errorf("moving %s aside: %w; the book is as it was", f.Name, err)
+		}
+		moved = append(moved, [2]string{f.path, dest})
+	}
+	final := filepath.Join(b.dir, name+".m4b")
+	for n := 2; ; n++ {
+		if _, err := os.Lstat(final); err != nil {
+			break
+		}
+		final = filepath.Join(b.dir, fmt.Sprintf("%s (%d).m4b", name, n))
+	}
+	if err := os.Rename(out, final); err != nil {
+		undo()
+		return "", fmt.Errorf("putting the merged file in place: %w; the book is as it was", err)
+	}
+	return final, nil
+}
+
+// removeStaleTemp removes the work folders of transcription and file jobs that a server
+// stopped in the middle left in the temporary folder (a WAV of up to 20 minutes each).
+// Only old ones: another server on the machine may be using its own.
+func removeStaleTemp() {
+	for _, pattern := range []string{"kithara-transcribe-*", "kithara-files-*"} {
+		found, _ := filepath.Glob(filepath.Join(os.TempDir(), pattern))
+		for _, p := range found {
+			if fi, err := os.Stat(p); err == nil && fi.IsDir() && time.Since(fi.ModTime()) > 6*time.Hour {
+				os.RemoveAll(p)
+			}
+		}
+	}
 }
 
 // remux runs ffmpeg over inputs (joined, when concat) with a metadata file, an optional

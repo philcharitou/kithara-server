@@ -33,11 +33,12 @@ type BackupSettings struct {
 const defaultBackupsKept = 7
 
 type backups struct {
-	s    *server
-	mu   sync.Mutex
-	cfg  BackupSettings
-	last BackupResult
-	wake chan struct{}
+	s       *server
+	mu      sync.Mutex
+	cfg     BackupSettings
+	last    BackupResult
+	wake    chan struct{}
+	running sync.Mutex // one backup at a time: the daily one and one asked for can meet
 }
 
 type BackupResult struct {
@@ -105,6 +106,8 @@ var backupName = regexp.MustCompile(`^kithara-backup-\d{4}-\d{2}-\d{2}-\d{4}\.zi
 
 // now writes a backup into the folder, keeps the newest few, and says how it went.
 func (b *backups) now() (BackupResult, error) {
+	b.running.Lock()
+	defer b.running.Unlock()
 	dir := b.dir()
 	res := BackupResult{At: time.Now().UnixMilli()}
 	err := func() error {
@@ -131,7 +134,11 @@ func (b *backups) now() (BackupResult, error) {
 			return err
 		}
 		res.File = name
-		return b.prune(dir)
+		// The backup is made: old ones that can't be tidied away don't make it a failure.
+		if err := b.prune(dir); err != nil {
+			log.Printf("backup: tidying old backups: %v", err)
+		}
+		return nil
 	}()
 	if err != nil {
 		res.Error = err.Error()
@@ -253,6 +260,11 @@ func (s *server) putBackupSettings(w http.ResponseWriter, r *http.Request, user,
 			return
 		}
 		in.Dir = filepath.Clean(in.Dir)
+		// Inside the data folder, each backup would hold all the ones before it.
+		if data, err := filepath.Abs(s.store.dir); err == nil && within(in.Dir, data) {
+			writeError(w, http.StatusBadRequest, "not inside the data folder: each backup would take in the ones before it (leave the folder empty for the data folder's own backups folder)")
+			return
+		}
 		for _, li := range s.lib.libraries(s.acct(user)) {
 			if within(in.Dir, li.Path) {
 				writeError(w, http.StatusBadRequest, fmt.Sprintf("not inside the library %q: backups would show up as files there", li.Name))

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // dlPlugin searches, and downloads by writing files into the server's incoming folder.
@@ -254,6 +255,9 @@ func TestCollectIncoming(t *testing.T) {
 			t.Errorf("folderName(%q) = %q, want %q", in, got, want)
 		}
 	}
+	if got := folderName(strings.Repeat("語", 150), "x"); len(got) > 200 || !utf8.ValidString(got) {
+		t.Errorf("a long CJK title makes a %d-byte name", len(got))
+	}
 	if got := linkKind("https://example.org/a/b.ZIP?x=1"); got != "zip" {
 		t.Errorf("linkKind: %q", got)
 	}
@@ -286,6 +290,57 @@ func TestTrimIncomingKeepsOthers(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(in, name)); (err == nil) != want {
 			t.Errorf("%s: kept %v, want %v", name, err == nil, want)
 		}
+	}
+}
+
+// A failure while moving files in loses nothing: what was moved stays in the staging
+// folder, and the message says where.
+func TestIntakeFailureKeepsFiles(t *testing.T) {
+	_, srv, _, _ := twoLibraryServer(t)
+	audio, _ := os.ReadFile(sampleAudio(t))
+	root, _ := srv.lib.catalogueRoot("Kids")
+	d := srv.downloads
+	dl := Download{ID: "d_00000000000b", User: "phil", Library: "Kids", Title: "Blocked", Author: "Someone", State: dlMoving}
+	d.mu.Lock()
+	d.list = append(d.list, dl)
+	d.mu.Unlock()
+	src := filepath.Join(d.incoming, dl.ID)
+	os.MkdirAll(src, 0o755)
+	os.WriteFile(filepath.Join(src, "01.m4b"), audio, 0o644)
+	os.WriteFile(filepath.Join(root.path, "Someone"), []byte("a file where the author's folder goes"), 0o644)
+	d.intake(dl.ID)
+	got, _ := d.get(dl.ID)
+	staged := filepath.Join(root.path, ".kithara-incoming-"+dl.ID, "01.m4b")
+	if got.State != dlFailed || !strings.Contains(got.Error, ".kithara-incoming-"+dl.ID) {
+		t.Fatalf("after a failure: %+v", got)
+	}
+	if _, err := os.Stat(staged); err != nil {
+		t.Fatalf("the moved file is gone: %v", err)
+	}
+}
+
+// A file swapped for a link after the check is not moved.
+func TestIntakeRefusesLateLinks(t *testing.T) {
+	_, srv, _, data := twoLibraryServer(t)
+	d := srv.downloads
+	dl := Download{ID: "d_00000000000c", User: "phil", Library: "Kids", Title: "Sneaky", State: dlMoving}
+	d.mu.Lock()
+	d.list = append(d.list, dl)
+	d.mu.Unlock()
+	src := filepath.Join(d.incoming, dl.ID)
+	os.MkdirAll(filepath.Join(src, "x"), 0o755)
+	os.WriteFile(filepath.Join(src, "x", "users.json"), []byte("{}"), 0o644)
+	realSrc, _ := filepath.EvalSymlinks(src)
+	// What a plugin could do after the walk: x becomes a link to the data folder.
+	os.RemoveAll(filepath.Join(src, "x"))
+	if err := os.Symlink(data, filepath.Join(src, "x")); err != nil {
+		t.Skip("no symlinks here")
+	}
+	if err := stillInside(realSrc, filepath.Join(src, "x", "users.json")); err == nil {
+		t.Fatal("a file reached through a swapped-in link passed")
+	}
+	if _, err := os.Stat(filepath.Join(data, "users.json")); err != nil {
+		t.Fatalf("the server's users.json: %v", err)
 	}
 }
 

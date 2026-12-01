@@ -62,6 +62,7 @@ func newServer(st *store, lib *library, name string) *server {
 	go s.trimCoverCache()
 	s.downloads = newDownloads(s)
 	go s.downloads.run()
+	go removeStaleTemp()
 	s.backups = newBackups(s)
 	go s.backups.run()
 	s.files = newFileJobs(s)

@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"time"
 	"unicode/utf8"
 )
@@ -154,15 +155,28 @@ func (s *store) addSessions(user, device, deviceID string, in []ListeningSession
 	if err := readJSON(s.sessionsPath(user), &list); err != nil {
 		return err
 	}
-	at := map[string]int{}
+	// A session is the same one when the same device sends its id again, or when any
+	// device sends the same id for the same book and start: a device signed in again
+	// (a new token, so a new device id) re-sending a session that grew.
+	at, same := map[string]int{}, map[string]int{}
+	sameKey := func(ls ListeningSession) string {
+		return ls.ID + "\x00" + ls.BookID + "\x00" + strconv.FormatInt(ls.StartedAt, 10)
+	}
 	for i, ls := range list {
 		if ls.DeviceID == deviceID {
 			at[ls.ID] = i
 		}
+		if ls.DeviceID != "" {
+			same[sameKey(ls)] = i
+		}
 	}
 	for _, ls := range in {
 		ls.Device, ls.DeviceID = device, deviceID
-		if i, ok := at[ls.ID]; ok {
+		i, ok := at[ls.ID]
+		if !ok {
+			i, ok = same[sameKey(ls)]
+		}
+		if ok {
 			list[i] = ls
 			continue
 		}

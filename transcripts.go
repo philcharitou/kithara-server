@@ -92,8 +92,7 @@ func (s *server) saveChapter(b *Book, c Chapter, entry transcribed, ps []Passage
 	if err != nil {
 		return err
 	}
-	in := func(start, end int64) bool { mid := (start + end) / 2; return mid >= c.StartMs && mid < c.EndMs }
-	t.Done = slices.DeleteFunc(t.Done, func(d transcribed) bool { return in(d.StartMs, d.EndMs) })
+	t.Done = withoutStretch(t.Done, c.StartMs, c.EndMs)
 	t.Passages = slices.DeleteFunc(t.Passages, func(p Passage) bool { return p.StartMs >= c.StartMs && p.StartMs < c.EndMs })
 	entry.StartMs, entry.EndMs = c.StartMs, c.EndMs
 	t.Done = append(t.Done, entry)
@@ -105,6 +104,30 @@ func (s *server) saveChapter(b *Book, c Chapter, entry transcribed, ps []Passage
 	}
 	s.tdone[b.ID] = doneEntry{t.Audio, t.Done}
 	return nil
+}
+
+// withoutStretch takes [start, end) out of the transcribed stretches, keeping what lies
+// either side: a stretch done as one piece (the whole book, before it had chapters, or
+// before its chapters were edited) stays done everywhere but the chapter done again.
+func withoutStretch(done []transcribed, start, end int64) []transcribed {
+	out := make([]transcribed, 0, len(done)+1)
+	for _, d := range done {
+		if d.EndMs <= start || d.StartMs >= end {
+			out = append(out, d)
+			continue
+		}
+		if d.StartMs < start && start-d.StartMs > chapterSlack {
+			left := d
+			left.EndMs = start
+			out = append(out, left)
+		}
+		if d.EndMs > end && d.EndMs-end > chapterSlack {
+			right := d
+			right.StartMs = end
+			out = append(out, right)
+		}
+	}
+	return out
 }
 
 // doneEntry is which stretches of a book are transcribed, for the audio it had then.
@@ -332,12 +355,22 @@ type TranscriptHit struct {
 
 const maxTranscriptHits = 200
 
+var transcriptSearches = make(chan struct{}, 2)
+
 // searchTranscripts finds ?q= in the transcripts of the books the user may see, or of
 // ?bookId= alone.
 func (s *server) searchTranscripts(w http.ResponseWriter, r *http.Request, user, token string) {
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 	if len([]rune(q)) < 2 || len(q) > 200 {
 		writeError(w, http.StatusBadRequest, "search for 2 to 200 characters")
+		return
+	}
+	// Each search reads every transcript: a few at once, whoever asks, so typing in the
+	// search box can't tie up the disk for everyone.
+	select {
+	case transcriptSearches <- struct{}{}:
+		defer func() { <-transcriptSearches }()
+	case <-r.Context().Done():
 		return
 	}
 	a := s.acct(user)

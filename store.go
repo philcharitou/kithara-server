@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -365,10 +366,22 @@ func writeAtomic(path string, data []byte) error {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(f.Name(), path)
+		err = renameOver(f.Name(), path)
 	}
 	if err != nil {
 		os.Remove(f.Name())
+	}
+	return err
+}
+
+// renameOver puts a finished file in place of another. On Windows that fails while
+// anything has the old file open (a backup reading it, a request loading it, a virus
+// scanner): it is tried again for a moment rather than failing the save.
+func renameOver(from, to string) error {
+	err := os.Rename(from, to)
+	for try := 0; err != nil && runtime.GOOS == "windows" && try < 20; try++ {
+		time.Sleep(25 * time.Millisecond)
+		err = os.Rename(from, to)
 	}
 	return err
 }

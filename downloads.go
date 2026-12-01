@@ -281,12 +281,27 @@ func (d *downloads) intake(id string) {
 		d.fail(id, err.Error())
 		return
 	}
+	// On a failure from here on, what was moved stays in the staging folder: those files
+	// are no longer in the incoming folder, and the plugin has been told it may forget
+	// its own copy. The folder is hidden from scans; the message says where it is.
 	undo := func(why string) {
-		os.RemoveAll(staging)
-		d.fail(id, why)
+		d.fail(id, fmt.Sprintf("%s (the files moved so far are in %s)", why, staging))
+	}
+	realSrc, err := filepath.EvalSymlinks(src)
+	if err != nil && !resumed {
+		d.fail(id, err.Error())
+		return
 	}
 	for _, rel := range files {
-		if err := moveFile(filepath.Join(src, rel), filepath.Join(staging, rel)); err != nil {
+		from := filepath.Join(src, rel)
+		// Checked again just before the move: the plugin can still write to its folder,
+		// and a file or folder swapped for a link since the walk must not lead the move
+		// out of it (to the server's own files, say).
+		if err := stillInside(realSrc, from); err != nil {
+			undo(rel + ": " + err.Error())
+			return
+		}
+		if err := moveFile(from, filepath.Join(staging, rel)); err != nil {
 			undo("moving the files into the library: " + err.Error())
 			return
 		}
@@ -320,6 +335,26 @@ func (d *downloads) intake(id string) {
 	dl, _ = d.change(id, func(x *Download) { x.State, x.BookID, x.Skipped, x.Error = dlFinished, bookID, skipped, "" })
 	d.s.notify(eventDownloadDone, fmt.Sprintf("%s is in %s", dl.Title, dl.Library),
 		map[string]any{"downloadId": dl.ID, "bookId": bookID, "title": dl.Title, "library": dl.Library, "user": dl.User, "skipped": skipped})
+}
+
+// stillInside checks that path is a regular file (not a link) whose folder, links
+// followed, is inside root.
+func stillInside(root, path string) error {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return errors.New("it is no longer a plain file")
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	if rel, err := filepath.Rel(root, dir); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return errors.New("its folder now leads outside the download")
+	}
+	return nil
 }
 
 // hasMetadataFile says whether a book's folder brings its own details: a metadata.json
@@ -412,20 +447,28 @@ func collectIncoming(dir string) (files, skipped []string, audio bool, err error
 
 var badNameChars = strings.NewReplacer("/", " ", `\`, " ", ":", " -", "*", " ", "?", "", `"`, "'", "<", "(", ">", ")", "|", " ")
 
-// folderName makes a title or an author safe as a folder name on any system.
+// folderName makes a title or an author safe as a folder name on any system: at most
+// 120 characters and 200 bytes (file systems count bytes, 255 at most, and a CJK title
+// of 120 characters is 360), the " (2)" freeName may add included.
 func folderName(s, empty string) string {
-	s = strings.Trim(plain(badNameChars.Replace(s), 120), " .")
-	if s == "" {
+	s = plain(badNameChars.Replace(s), 120)
+	for len(s) > 200 {
+		r := []rune(s)
+		s = string(r[:len(r)-1])
+	}
+	if s = strings.Trim(s, " ."); s == "" {
 		return empty
 	}
 	return s
 }
 
-// freeName is path, or path (2), (3)… when it is taken.
+// freeName is path, or path (2), (3)… when it is taken. Only a name that is there is
+// taken: any other answer (a file where a folder on the way should be, say) is left to
+// the caller's next step to report, rather than looping for ever.
 func freeName(path string) string {
 	out := path
 	for i := 2; ; i++ {
-		if _, err := os.Lstat(out); errors.Is(err, fs.ErrNotExist) {
+		if _, err := os.Lstat(out); err != nil {
 			return out
 		}
 		out = fmt.Sprintf("%s (%d)", path, i)
@@ -445,7 +488,8 @@ func moveFile(from, to string) error {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	// A copy left half done by a restart is the server's own: written again from the start.
+	out, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	if err != nil {
 		return err
 	}

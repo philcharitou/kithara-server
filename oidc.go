@@ -87,9 +87,19 @@ type oidcCode struct {
 }
 
 type oidcLink struct {
-	user string
-	at   time.Time
+	user   string
+	at     time.Time
+	cookie string // set in the browser that asked; the start must come from it
 }
+
+// linkCookie carries a link code's partner secret from POST /api/oidc/link to the start
+// of the sign-in. Without it, anyone could send another person a start address with
+// their own code, and whoever followed it would link their identity to the sender's
+// account (and sign in as the sender from then on).
+const linkCookie = "kithara_link"
+
+// maxLinksPerUser keeps one person from filling the pending links for everyone.
+const maxLinksPerUser = 5
 
 type oidcDiscovery struct {
 	Issuer   string `json:"issuer"`
@@ -282,6 +292,12 @@ func (s *server) oidcStart(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			b.mu.Unlock()
 			fail("that request to link your account has expired; start again from your Account page")
+			return
+		}
+		ck, err := r.Cookie(linkCookie)
+		if err != nil || subtle.ConstantTimeCompare([]byte(ck.Value), []byte(l.cookie)) != 1 {
+			b.mu.Unlock()
+			fail("an account can only be linked from the browser that asked for it: start again from your Account page")
 			return
 		}
 		p.link = l.user
@@ -744,17 +760,25 @@ func (s *server) oidcLinkStart(w http.ResponseWriter, r *http.Request, user, tok
 		writeError(w, http.StatusNotFound, "sign-in through a provider is not set up")
 		return
 	}
-	code := randomString(24)
+	code, secret := randomString(24), randomString(24)
 	b := s.oidc
 	b.mu.Lock()
 	b.prune(time.Now())
-	if len(b.links) >= oidcMaxPending {
+	mine := 0
+	for _, l := range b.links {
+		if l.user == user {
+			mine++
+		}
+	}
+	if len(b.links) >= oidcMaxPending || mine >= maxLinksPerUser {
 		b.mu.Unlock()
-		writeError(w, http.StatusServiceUnavailable, "busy; try again in a moment")
+		writeError(w, http.StatusServiceUnavailable, "busy; try again in a few minutes")
 		return
 	}
-	b.links[code] = oidcLink{user: user, at: time.Now()}
+	b.links[code] = oidcLink{user: user, at: time.Now(), cookie: secret}
 	b.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{Name: linkCookie, Value: secret, Path: "/api/oidc/", MaxAge: 600,
+		HttpOnly: true, SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil || (s.trustProxy && r.Header.Get("X-Forwarded-Proto") == "https")})
 	writeJSONResponse(w, 200, map[string]string{"code": code})
 }
 

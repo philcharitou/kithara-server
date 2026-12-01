@@ -265,13 +265,17 @@ func (p *fakeProvider) idToken() string {
 }
 
 // oidcSignIn runs the flow as an app would, returning the token or the error sent back.
-func oidcSignIn(t *testing.T, ts *httptest.Server, extra string) (token, errMsg string) {
+func oidcSignIn(t *testing.T, ts *httptest.Server, extra string, cookies ...*http.Cookie) (token, errMsg string) {
 	t.Helper()
 	noFollow := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	verifier := strings.Repeat("v", 50)
 	next := ts.URL + "/api/oidc/start?redirect=kithara://oidc&challenge=" + pkceChallenge(verifier) + extra
 	for !strings.HasPrefix(next, "kithara:") {
-		res, err := noFollow.Get(next)
+		req, _ := http.NewRequest("GET", next, nil)
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		res, err := noFollow.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -348,16 +352,22 @@ func TestOIDCSignIn(t *testing.T) {
 	// The admin links their own account from its page; after that the provider signs
 	// them in to it.
 	var link struct{ Code string }
-	_, body := call(t, ts, "POST", "/api/oidc/link", admin, nil)
+	res, body := call(t, ts, "POST", "/api/oidc/link", admin, nil)
 	json.Unmarshal(body, &link)
 	p.sub, p.name = "phil-at-idp", "whatever"
-	if token, msg := oidcSignIn(t, ts, "&link="+link.Code); msg != "" || st.userFor(token) != "phil" {
+	// Sent to someone else (no cookie from the page that asked), it links nobody.
+	if _, msg := oidcSignIn(t, ts, "&link="+link.Code); msg == "" {
+		t.Fatal("a link code worked in another browser")
+	}
+	res, body = call(t, ts, "POST", "/api/oidc/link", admin, nil)
+	json.Unmarshal(body, &link)
+	if token, msg := oidcSignIn(t, ts, "&link="+link.Code, res.Cookies()...); msg != "" || st.userFor(token) != "phil" {
 		t.Fatalf("linking: %q", msg)
 	}
 	if token, _ := oidcSignIn(t, ts, ""); st.userFor(token) != "phil" {
 		t.Fatal("not signed in to the linked account")
 	}
-	if _, msg := oidcSignIn(t, ts, "&link="+link.Code); msg == "" {
+	if _, msg := oidcSignIn(t, ts, "&link="+link.Code, res.Cookies()...); msg == "" {
 		t.Fatal("a link code worked twice")
 	}
 	// autoCreate makes a plain account, and never touches an existing one.
