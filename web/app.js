@@ -796,7 +796,7 @@ async function viewLibrary(tools) {
       groupBox,
       el("div", { class: "search" }, icon("search"), el("input", { type: "search", placeholder: "Search title, author, narrator, series", "aria-label": "Search", value: state.query,
         oninput: (e) => { state.query = e.target.value; limit = PAGE; clearTimeout(searchTimer); searchTimer = setTimeout(fill, 150); } })),
-      libSelect, sortSelect, layoutBtns),
+      libSelect, sortSelect, el("span", { class: "row", style: "flex-wrap:nowrap;gap:2px" }, layoutBtns)),
     txBanner(),
     el("div", { class: "toolbar" }, filters, el("span", { class: "grow" }), allLabel, count),
     bulkBar(fill),
